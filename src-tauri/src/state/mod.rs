@@ -371,6 +371,29 @@ fn last_activity(s: &Session) -> u64 {
     s.updated_at.max(written)
 }
 
+/// The branch checked out in the repository holding `cwd`, read from its
+/// `HEAD` file (no git process, nothing written). A detached HEAD gives the
+/// short commit; outside a repository, None.
+pub fn git_branch(cwd: &Path) -> Option<String> {
+    let (dir, git) = cwd
+        .ancestors()
+        .map(|d| (d, d.join(".git")))
+        .find(|(_, g)| g.exists())?;
+    let git_dir = if git.is_dir() {
+        git
+    } else {
+        // A worktree or submodule: `.git` is a file naming the real git dir.
+        let text = fs::read_to_string(&git).ok()?;
+        dir.join(text.strip_prefix("gitdir:")?.trim())
+    };
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: refs/heads/") {
+        Some(branch) => Some(branch.to_string()),
+        None => head.get(..7).map(str::to_string),
+    }
+}
+
 /// Sessions still open (not ended), the one that most needs the user first:
 /// waiting on them, then working, then done, then ready; the latest change
 /// breaks ties. Inactive sessions go last, so a forgotten one does not hold
@@ -384,9 +407,14 @@ pub fn active_sessions(dir: &Path, now_ms: u64) -> Vec<Shown> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| serde_json::from_slice::<Session>(&fs::read(e.path()).ok()?).ok())
         .filter(|s| s.status != Status::Idle && !s.session_id.is_empty())
-        .map(|s| Shown {
-            inactive: now_ms.saturating_sub(last_activity(&s)) >= INACTIVE_AFTER_MS,
-            session: s,
+        .map(|mut s| {
+            if s.branch.is_none() {
+                s.branch = s.cwd.as_deref().and_then(|c| git_branch(Path::new(c)));
+            }
+            Shown {
+                inactive: now_ms.saturating_sub(last_activity(&s)) >= INACTIVE_AFTER_MS,
+                session: s,
+            }
         })
         .collect();
     let urgency = |s: &Session| match s.status {
@@ -432,6 +460,50 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_branch_is_read_from_git_head() {
+        let repo = temp_dir("git-branch");
+        let sub = repo.join("src").join("deep");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(
+            repo.join(".git/HEAD"),
+            "ref: refs/heads/feat/13-hover-card
+",
+        )
+        .unwrap();
+        assert_eq!(git_branch(&sub).as_deref(), Some("feat/13-hover-card"));
+
+        fs::write(
+            repo.join(".git/HEAD"),
+            "3f2a9c1d0e4b5a6978
+",
+        )
+        .unwrap();
+        assert_eq!(git_branch(&repo).as_deref(), Some("3f2a9c1"), "detached");
+
+        // A worktree: `.git` is a file pointing at the real git dir.
+        let wt = repo.join("wt");
+        fs::create_dir_all(&wt).unwrap();
+        fs::write(
+            repo.join(".git/HEAD"),
+            "ref: refs/heads/main
+",
+        )
+        .unwrap();
+        fs::write(
+            wt.join(".git"),
+            format!(
+                "gitdir: {}
+",
+                repo.join(".git").display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(git_branch(&wt).as_deref(), Some("main"));
+        let _ = fs::remove_dir_all(&repo);
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pulse-test-{name}-{}", std::process::id()));
