@@ -13,5 +13,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Context % where no statusLine runs (desktop app): the statusLine learns each model's divisor in `~/.pulse/models.json`, and the % is estimated from transcript tokens only once those predictions are proven right; otherwise only the token count is known.
+- Context % where no statusLine runs (desktop app): resolved like Claude Code resolves its auto-compact window, by reading its env, settings, model catalog and cached auto windows (read-only). Each % says how it was obtained (`statusline`, `rule` or `evidence`); when it cannot be known for sure, only the token count is shown. The terminal statusLine checks this resolution against Claude's own % on every render.
 - Repository foundations: contributing guide, security policy, issue and pull request templates, editor and line-ending settings.

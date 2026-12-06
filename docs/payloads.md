@@ -56,10 +56,56 @@ session). Fields that matter to Pulse:
 | `rate_limits.five_hour` / `seven_day` | `used_percentage` and `resets_at` (Unix seconds) |
 | `exceeds_200k_tokens`, `fast_mode`, `thinking.enabled`, `prompt_cache.*` | Not needed for the beta |
 
-Open question for #8: `used_percentage` was 13 while `current_usage` added up to about 5%
-of `context_window_size` (1,000,000). The percentage is probably measured against
-the auto-compact threshold, not the full window. Pulse should show Claude Code's own
-`used_percentage` and only compute its own when that field is missing.
+### Context % (resolved in #35)
+
+Since Claude Code v2.1.336, `used_percentage` = `round(100 × total_input_tokens / W)`,
+where W is the session's **auto-compact window**, the same one `/context` and the
+desktop sidebar show. It is not `context_window_size`, the model's full window.
+Before v2.1.336 the statusLine divided by the full window. Before v2.1.334 every
+session ran at the full window.
+
+Claude Code resolves W in this order (source: its code and the model-config docs):
+a window raised for this conversation → `CLAUDE_CODE_AUTO_COMPACT_WINDOW` →
+`--autocompact` → settings (`managed` first; `modelSettings.<id>.autoCompactWindow`
+beats a top-level `autoCompactWindow`) → `auto`, a server-tuned value (400K on
+current 1M models). With auto-compaction off (`autoCompactEnabled: false`,
+`DISABLE_COMPACT`), W is the full window. A conversation runs raised (full window)
+when it is resumed past 400K, carries more than about 180K of system prompt, or
+belongs to the desktop app's scheduled tasks. The one-time "Autocompact now
+defaults to 400k" prompt also changes it per model.
+
+Where no statusLine runs, Pulse reads the same inputs, **read-only**: the env, the
+settings files (only the window keys), the model catalog in
+`~/.claude/cache/model-catalog/*-{cc,ccd}.json` (`max_input_tokens`), and from
+`~/.claude.json` only the cached auto windows
+(`cachedGrowthBookFeatures.tengu_glimmering_blanket.windows`) and the prompt state.
+Each % carries a `ctx_source`:
+
+- `statusline`: Claude's own value (terminal).
+- `rule`: fixed by settings, env, auto-compaction off, or a version before 2.1.334. Exact.
+- `evidence`: `auto`, once the surface (terminal or desktop), model and version
+  have shown which window they use. A session Pulse saw start (`SessionStart`
+  startup or clear; not resumed, not joined midway) past 1.25× the auto
+  window proves the full window (a turn can overshoot before compacting, so just
+  past it proves nothing), and an auto compaction below it proves `auto`.
+  Evidence expires when the version or the prompt state changes. Seeing both regimes on
+  the same version (a scheduled task or a huge system prompt raises one
+  conversation) makes it ambiguous: no % until the version changes. A
+  conversation that has ever passed the auto window (`peak_tokens`) gets no
+  `auto` % afterwards, even after compacting, since Claude Code may keep it raised.
+- A 1M catalog window is trusted only for native-1M models (those with a cached
+  auto window) and without `CLAUDE_CODE_DISABLE_1M_CONTEXT`; others can run at
+  200K unless opted in with `[1m]`, which transcripts do not show.
+
+Without such certainty, `ctx_pct` stays empty and only tokens are known. `CLAUDE_CONFIG_DIR` is honoured.
+Known limits, never a crash: managed drop-in files, OS policy (registry/MDM) and
+`--autocompact` are not read, and project settings are read from the session's
+`cwd` only (not its repo root); a window set only there is missed, which can give an
+`evidence` % against the wrong window. VS Code and SDK sessions share the terminal's
+evidence, and the self-check only covers Claude Code versions the terminal runs. Every
+terminal statusLine render also checks this resolution against Claude's own %
+(`~/.pulse/models.json`, `checks`), and a single mismatch turns the `evidence`
+tier off for that model on that Claude Code version.
 
 ## Terminal vs desktop app
 

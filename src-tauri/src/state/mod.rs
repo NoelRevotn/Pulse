@@ -109,6 +109,13 @@ pub struct Session {
     /// API id ("claude-opus-5-5"), from hooks or the transcript.
     pub model_id: Option<String>,
     pub ctx_pct: Option<f64>,
+    /// How `ctx_pct` was obtained; the UI can mark estimates.
+    pub ctx_source: Option<models::Source>,
+    /// Seen starting a new conversation (not resumed, not joined midway):
+    /// only such a session can prove its surface's window.
+    pub fresh: bool,
+    /// Most context tokens this conversation has had (see `models::resolve`).
+    pub peak_tokens: u64,
     pub tokens: Option<Tokens>,
     pub cost_usd: Option<f64>,
     pub limits: Option<Limits>,
@@ -133,6 +140,9 @@ impl Default for Session {
             model: None,
             model_id: None,
             ctx_pct: None,
+            ctx_source: None,
+            fresh: false,
+            peak_tokens: 0,
             tokens: None,
             cost_usd: None,
             limits: None,
