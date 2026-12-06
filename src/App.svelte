@@ -35,6 +35,8 @@
   // Context meter thresholds (the plan's defaults; configurable in #16).
   const CTX_WARN = 60
   const CTX_HIGH = 85
+  /** The global show/hide shortcut, registered in src-tauri/src/app/visibility.rs. */
+  const SHORTCUT = navigator.userAgent.includes('Mac') ? '⌥⌘P' : 'Ctrl+Alt+P'
   const WORKING: Status[] = ['thinking', 'running', 'waiting', 'compacting']
 
   let sessions: Session[] = $state([])
@@ -133,6 +135,14 @@
       // Even if the snapshot failed, so the pill never stays invisible.
       .finally(() => requestAnimationFrame(() => requestAnimationFrame(() => (entered = true))))
     const unlistenClose = listen('closing', () => (leaving = true))
+    // Hidden (button, shortcut, fullscreen app) and shown again: same exit
+    // and entrance as closing and opening.
+    const unlistenHide = listen('hiding', () => (leaving = true))
+    const unlistenShow = listen('showing', () => {
+      leaving = false
+      entered = false
+      requestAnimationFrame(() => requestAnimationFrame(() => (entered = true)))
+    })
     const tick = setInterval(() => (now = Date.now()), 1000)
     // The window is as big as the pill, so it never covers anything else.
     const fit = new ResizeObserver(() => {
@@ -143,6 +153,8 @@
     return () => {
       unlisten.then((f) => f())
       unlistenClose.then((f) => f())
+      unlistenHide.then((f) => f())
+      unlistenShow.then((f) => f())
       clearInterval(tick)
       fit.disconnect()
     }
@@ -229,6 +241,20 @@
       {/if}
     {/if}
   </div>
+  {#if top && !leaving}
+    <!-- Under the pill, in the frame's transparent margin: shown on hover
+         without moving the pill or resizing the window. -->
+    <button
+      class="hide"
+      onmousedown={(e) => e.stopPropagation()}
+      ondblclick={(e) => e.stopPropagation()}
+      onclick={() => invoke('hide')}
+      title="Hide · {SHORTCUT} shows it again"
+      aria-label="Hide the bar; {SHORTCUT} shows it again"
+    >
+      <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 6.5 5 3.5 8 6.5" /></svg>
+    </button>
+  {/if}
 </div>
 
 <style>
@@ -242,6 +268,7 @@
   }
 
   .frame {
+    position: relative;
     display: inline-block;
     padding: 4px 12px 16px;
   }
@@ -251,6 +278,10 @@
     --text: #e6edf5;
     --muted: #8fa0b3;
     --c: #8494a6; /* the status color */
+    /* The entrance's rings and flash: the status color, or the brand cyan
+       where the status is a grey that would barely show. */
+    --glow: var(--c);
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     position: relative;
@@ -318,6 +349,10 @@
     font-weight: 600;
     font-size: 13px;
   }
+  .pill.ready,
+  .pill.idle {
+    --glow: #38c8f0;
+  }
   .ready .lbl,
   .idle .lbl {
     color: var(--text);
@@ -357,6 +392,60 @@
     background: #ff6b6b;
   }
 
+  /* Drops out from behind the pill's bottom center on hover. */
+  .hide {
+    position: absolute;
+    z-index: 0;
+    left: 50%;
+    top: 31px;
+    box-sizing: border-box;
+    width: 18px;
+    height: 18px;
+    margin-left: -9px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: linear-gradient(180deg, #1b222c, #151a21);
+    /* Small enough to end inside the window's bottom edge. */
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    color: var(--muted);
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-10px) scale(0.6);
+    transition:
+      opacity 0.15s,
+      transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1),
+      color 0.15s,
+      border-color 0.15s;
+  }
+  .frame:hover .hide,
+  .hide:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+  .hide:hover {
+    color: var(--text);
+    border-color: #34404f;
+  }
+  .hide svg {
+    width: 10px;
+    height: 10px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hide {
+      transform: none;
+    }
+  }
+
   .more {
     padding: 3px 6px;
     border: 0;
@@ -391,7 +480,7 @@
     width: 14px;
     height: 14px;
     margin: -7px 0 0 -7px;
-    color: #38c8f0;
+    color: var(--glow);
     overflow: visible;
     opacity: 0;
     pointer-events: none;
@@ -500,11 +589,11 @@
   @keyframes flash {
     0%,
     15% {
-      border-color: #38c8f0;
+      border-color: var(--glow);
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.06),
-        0 0 0 1px rgba(56, 200, 240, 0.5),
-        0 0 9px rgba(56, 200, 240, 0.55);
+        0 0 0 1px color-mix(in srgb, var(--glow) 50%, transparent),
+        0 0 9px color-mix(in srgb, var(--glow) 55%, transparent);
     }
   }
   @keyframes content-out {

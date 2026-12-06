@@ -4,6 +4,7 @@
 //! The automatic lifecycle (#11) and visibility controls (#12) come later.
 
 pub mod launch;
+pub mod visibility;
 
 use crate::state::{self, Shown};
 use serde::{Deserialize, Serialize};
@@ -117,8 +118,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let pulse_dir = state::pulse_dir().ok_or("no home directory")?;
     place(&window, &pulse_dir)?;
     remember_place(&window, pulse_dir.join(PLACE_FILE));
+    // Visibility first: it reads the fullscreen state before a waiting
+    // session can ask to show the pill.
+    visibility::start(app.handle());
     watch_sessions(app.handle().clone(), pulse_dir.join("sessions"))?;
-    window.show()?;
     Ok(())
 }
 
@@ -209,9 +212,20 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
     std::thread::spawn(move || {
         let _watcher = watcher; // lives as long as this thread
         let mut idle_since = None;
+        let mut waiting = std::collections::HashSet::new();
         loop {
             let now = state::now_ms();
             let shown = state::active_sessions(&dir, now);
+            // A session that starts waiting on the user brings a hidden pill back.
+            let now_waiting: std::collections::HashSet<String> = shown
+                .iter()
+                .filter(|s| !s.inactive && s.session.status == state::Status::Waiting)
+                .map(|s| s.session.session_id.clone())
+                .collect();
+            if now_waiting.difference(&waiting).next().is_some() {
+                visibility::on_new_waiting(&app);
+            }
+            waiting = now_waiting;
             let close;
             (idle_since, close) = countdown(shown.iter().any(|s| !s.inactive), idle_since, now);
             if close {
