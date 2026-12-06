@@ -6,6 +6,7 @@
 use crate::state::{self, Session};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{
@@ -18,6 +19,15 @@ const PLACE_FILE: &str = "bar.json";
 const TOP_GAP: f64 = 8.0;
 /// Writes wait for the drag to settle.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
+/// Moves before this time (Unix ms) are Pulse's own, not a drag: not saved,
+/// so the pill only sticks to a place the user chose.
+static OWN_MOVE_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// Moves the window, marking the move as Pulse's own.
+fn move_to(window: &WebviewWindow, x: i32, y: i32) -> tauri::Result<()> {
+    OWN_MOVE_UNTIL.store(state::now_ms() + 300, Ordering::Relaxed);
+    window.set_position(PhysicalPosition::new(x, y))
+}
 
 /// The pill's top-center point: it stays centered when its width changes.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -89,9 +99,7 @@ pub fn fit(window: WebviewWindow, width: f64, height: f64) -> Result<(), String>
     }
     let cx = pos.x + size.width as i32 / 2;
     window.set_size(new).map_err(|e| e.to_string())?;
-    window
-        .set_position(PhysicalPosition::new(cx - new.width as i32 / 2, pos.y))
-        .map_err(|e| e.to_string())
+    move_to(&window, cx - new.width as i32 / 2, pos.y).map_err(|e| e.to_string())
 }
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
@@ -135,8 +143,12 @@ fn place(window: &WebviewWindow, pulse_dir: &Path) -> tauri::Result<()> {
         area(&primary),
         primary.scale_factor(),
     );
-    let width = window.outer_size()?.width as i32;
-    window.set_position(PhysicalPosition::new(cx - width / 2, y))
+    // Moving to a screen with another DPI resizes the window: center it again after.
+    for _ in 0..2 {
+        let width = window.outer_size()?.width as i32;
+        move_to(window, cx - width / 2, y)?;
+    }
+    Ok(())
 }
 
 /// Saves the pill's place after it is dragged, once the drag settles.
@@ -155,6 +167,9 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
     let w = window.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Moved(pos) = event {
+            if state::now_ms() < OWN_MOVE_UNTIL.load(Ordering::Relaxed) {
+                return;
+            }
             let width = w.outer_size().map_or(0, |s| s.width as i32);
             let monitor = w.current_monitor().ok().flatten();
             let _ = tx.send(Place {

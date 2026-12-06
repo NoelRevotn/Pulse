@@ -354,7 +354,7 @@ pub fn active_sessions(dir: &Path) -> Vec<Session> {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| serde_json::from_slice::<Session>(&fs::read(e.path()).ok()?).ok())
-        .filter(|s| s.status != Status::Idle)
+        .filter(|s| s.status != Status::Idle && !s.session_id.is_empty())
         .collect();
     let urgency = |s: &Session| match s.status {
         Status::Waiting => 0,
@@ -418,6 +418,7 @@ mod tests {
         save("new-run", Status::Thinking, 5);
         save("waiting", Status::Waiting, 2);
         fs::write(dir.join("claude-broken.json"), "{").unwrap();
+        fs::write(dir.join("other.json"), "{}").unwrap(); // valid JSON, not a session
         fs::write(dir.join("claude-x.lock"), "").unwrap();
         let ids: Vec<String> = active_sessions(&dir)
             .into_iter()

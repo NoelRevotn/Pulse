@@ -45,7 +45,8 @@
   /** "Opus 5.5" from the statusLine, or from an id like "claude-opus-5-5". */
   function shortModel(s: Session): string | null {
     if (s.model) return s.model
-    const m = s.model_id?.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?/)
+    // Anchored, so a date suffix (claude-sonnet-4-20250514) is never read as a minor version.
+    const m = s.model_id?.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/)
     if (!m) return s.model_id
     const name = m[1][0].toUpperCase() + m[1].slice(1)
     return `${name} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
@@ -63,8 +64,9 @@
   }
 
   onMount(() => {
-    invoke<Session[]>('sessions').then((s) => (sessions = s))
+    // Listen first: a snapshot fetched before that could overwrite a newer event.
     const unlisten = listen<Session[]>('sessions', (e) => (sessions = e.payload))
+    unlisten.then(() => invoke<Session[]>('sessions')).then((s) => (sessions = s))
     const tick = setInterval(() => (now = Date.now()), 1000)
     // The window is as big as the pill, so it never covers anything else.
     const fit = new ResizeObserver(() => {
@@ -80,11 +82,12 @@
   })
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions: dragging is mouse-only by nature -->
-<div class="pill" bind:this={pill} onmousedown={drag} role="status" aria-live="polite">
+<!-- svelte-ignore a11y_no_static_element_interactions: dragging is mouse-only by nature -->
+<div class="pill" bind:this={pill} onmousedown={drag}>
   {#if top}
     <span class="dot {top.status}" aria-hidden="true"></span>
-    <span class="status {top.status}">{label}</span>
+    <!-- Only the status is announced; the ticking timer would repeat every second. -->
+    <span class="status {top.status}" role="status">{label}</span>
     {#if WORKING.includes(top.status) && since}
       <span class="muted mono">{elapsed(now - since)}</span>
     {/if}
