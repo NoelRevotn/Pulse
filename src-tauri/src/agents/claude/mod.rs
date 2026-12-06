@@ -113,7 +113,7 @@ fn handle(
         if model_id.is_some() {
             s.model_id = model_id;
         }
-        if let Some(latest) = latest {
+        if let (false, Some(latest)) = (new_conversation, latest) {
             s.tokens = Some(latest.tokens);
         }
         // Under the lock: a concurrent hook may have raised the peak meanwhile.
@@ -123,7 +123,8 @@ fn handle(
             _ => {}
         }
         if !new_conversation {
-            s.peak_tokens = s.peak_tokens.max(peak);
+            // Only this hook's own reading: a stale prior peak would undo a reset.
+            s.peak_tokens = s.peak_tokens.max(tokens.unwrap_or(0));
         }
         // Compacting at the tuned window proves this conversation is not raised.
         if at_auto {
@@ -167,6 +168,8 @@ fn context(
         let _ = models::record_evidence(pulse_dir, surface, model, version, &facts, regime);
     }
     let at_auto = proved == Some(models::Regime::Auto);
+    // Proven not raised: an older peak no longer matters.
+    let peak = if at_auto { tokens } else { peak };
     let store = models::load(pulse_dir);
     let regime = store.regime(surface, model, version, &facts);
     let ctx = models::resolve(&facts, tokens, peak, regime)
