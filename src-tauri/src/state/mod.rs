@@ -104,6 +104,8 @@ pub struct Session {
     pub started_at: u64,
     /// Unix milliseconds; also tells how long the session has been in `status`.
     pub updated_at: u64,
+    /// Unix milliseconds of the latest prompt: the current task's start.
+    pub turn_started_at: Option<u64>,
     /// Display name when known ("Opus 5.5"), from the statusLine.
     pub model: Option<String>,
     /// API id ("claude-opus-5-5"), from hooks or the transcript.
@@ -137,6 +139,7 @@ impl Default for Session {
             status_detail: None,
             started_at: 0,
             updated_at: 0,
+            turn_started_at: None,
             model: None,
             model_id: None,
             ctx_pct: None,
@@ -168,7 +171,11 @@ impl Session {
         self.status_detail = None;
         self.status = match event {
             Event::SessionStart => Status::Ready,
-            Event::PromptSubmitted | Event::ToolEnd => Status::Thinking,
+            Event::PromptSubmitted => {
+                self.turn_started_at = Some(now_ms);
+                Status::Thinking
+            }
+            Event::ToolEnd => Status::Thinking,
             Event::ToolStart { tool, detail } => {
                 let detail = detail.map(|d| truncate(&d, DETAIL_MAX_CHARS));
                 self.status_detail = Some(tool.clone());
@@ -266,7 +273,7 @@ pub fn update(
 
 /// Writes through a temp file and a rename: readers see the old file or the
 /// new one, never half of each.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Unique per process so two writers never share a temp file.
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, bytes)?;
@@ -336,6 +343,29 @@ pub fn sessions_dir() -> Option<PathBuf> {
     Some(pulse_dir()?.join("sessions"))
 }
 
+/// Sessions still open (not ended), the one that most needs the user first:
+/// waiting on them, then working, then done, then ready; the latest change
+/// breaks ties. Unreadable files are skipped.
+pub fn active_sessions(dir: &Path) -> Vec<Session> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut sessions: Vec<Session> = entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_slice::<Session>(&fs::read(e.path()).ok()?).ok())
+        .filter(|s| s.status != Status::Idle)
+        .collect();
+    let urgency = |s: &Session| match s.status {
+        Status::Waiting => 0,
+        Status::Thinking | Status::Running | Status::Compacting => 1,
+        Status::Done => 2,
+        Status::Ready | Status::Idle => 3,
+    };
+    sessions.sort_by_key(|s| (urgency(s), std::cmp::Reverse(s.updated_at)));
+    sessions
+}
+
 /// Ids come from agent payloads and become file names, so only a safe
 /// character set is accepted (no `..`, slashes or drive letters).
 pub fn is_safe_id(id: &str) -> bool {
@@ -374,6 +404,31 @@ mod tests {
     }
 
     #[test]
+    fn active_sessions_put_the_one_needing_the_user_first() {
+        let dir = temp_dir("active");
+        let save = |id: &str, status: Status, at: u64| {
+            let mut s = Session::new("claude", id, at);
+            (s.status, s.updated_at) = (status, at);
+            s.save(&dir).unwrap();
+        };
+        save("ended", Status::Idle, 9);
+        save("ready", Status::Ready, 8);
+        save("done", Status::Done, 7);
+        save("old-run", Status::Running, 1);
+        save("new-run", Status::Thinking, 5);
+        save("waiting", Status::Waiting, 2);
+        fs::write(dir.join("claude-broken.json"), "{").unwrap();
+        fs::write(dir.join("claude-x.lock"), "").unwrap();
+        let ids: Vec<String> = active_sessions(&dir)
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
+        assert_eq!(ids, ["waiting", "new-run", "old-run", "done", "ready"]);
+        assert!(active_sessions(&dir.join("missing")).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn status_map() {
         let mut s = Session::new("claude", "s1", 1);
         let cases = [
@@ -398,6 +453,7 @@ mod tests {
         }
         assert_eq!(s.updated_at, 17);
         assert_eq!(s.started_at, 1);
+        assert_eq!(s.turn_started_at, Some(11)); // the prompt, not later events
     }
 
     #[test]
