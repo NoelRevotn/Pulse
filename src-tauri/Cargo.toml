@@ -2,7 +2,7 @@
 name = "pulse"
 version = "0.1.0"
 description = "A live status bar for AI coding agents"
-license = "MIT"
+license = "Apache-2.0"
 repository = "https://github.com/NoelRevotn/Pulse"
 edition = "2024"
 rust-version = "1.92"
