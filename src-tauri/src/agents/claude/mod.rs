@@ -85,14 +85,17 @@ fn handle(
             .saturating_add(t.cache_read)
             .saturating_add(t.cache_write)
     });
-    let prior_peak = match (new_conversation, &prior) {
-        (false, Some(s)) => s.peak_tokens,
-        _ => 0,
+    // A new conversation has no reply yet: a transcript's tokens are the old one's.
+    let peak = if new_conversation {
+        0
+    } else {
+        let prior_peak = prior.as_ref().map_or(0, |s| s.peak_tokens);
+        prior_peak.max(tokens.unwrap_or(0))
     };
-    let peak = prior_peak.max(tokens.unwrap_or(0));
     // Only the statusLine sets `model`: with it, Claude's own % is kept.
     let has_statusline = prior.as_ref().is_some_and(|s| s.model.is_some());
-    let ctx = match (&latest, model_id.as_deref(), paths, has_statusline) {
+    let (ctx, at_auto) = match (&latest, model_id.as_deref(), paths, has_statusline) {
+        _ if new_conversation => (None, false), // no reply yet, so no tokens of its own
         (Some(l), Some(model), Some(paths), false) => context(
             pulse_dir,
             paths,
@@ -103,7 +106,7 @@ fn handle(
             fresh,
             event_name == "PreCompact" && p.trigger.as_deref() == Some("auto"),
         ),
-        _ => None,
+        _ => (None, false),
     };
     state::update(dir, AGENT, &p.session_id, now_ms, |s| {
         set_location(s, p.cwd, p.transcript_path);
@@ -113,8 +116,19 @@ fn handle(
         if let Some(latest) = latest {
             s.tokens = Some(latest.tokens);
         }
-        s.fresh = fresh;
-        s.peak_tokens = peak;
+        // Under the lock: a concurrent hook may have raised the peak meanwhile.
+        match start {
+            Some("startup" | "clear") => (s.fresh, s.peak_tokens) = (true, 0),
+            Some("resume") => s.fresh = false,
+            _ => {}
+        }
+        if !new_conversation {
+            s.peak_tokens = s.peak_tokens.max(peak);
+        }
+        // Compacting at the tuned window proves this conversation is not raised.
+        if at_auto {
+            s.peak_tokens = 0;
+        }
         // Without a statusLine (desktop app) new tokens make an old % stale,
         // so an unknown % clears it rather than leaving a wrong number.
         if s.model.is_none() {
@@ -126,7 +140,8 @@ fn handle(
 
 /// The context % of a session without a statusLine, resolved the way Claude
 /// Code resolves its auto-compact window (see `state::models`). Also records
-/// what this session proves about its surface's window.
+/// what this session proves about its surface's window, and whether it just
+/// proved that it runs at the tuned window.
 #[allow(clippy::too_many_arguments)] // all plain inputs of one resolution
 fn context(
     pulse_dir: &Path,
@@ -137,7 +152,7 @@ fn context(
     peak: u64,
     fresh: bool,
     auto_compacting: bool,
-) -> Option<(f64, models::Source)> {
+) -> (Option<(f64, models::Source)>, bool) {
     let env = |k: &str| std::env::var(k).ok();
     let surface = models::surface(latest.entrypoint.as_deref());
     let version = latest.version.as_deref();
@@ -147,13 +162,16 @@ fn context(
         .input
         .saturating_add(t.cache_read)
         .saturating_add(t.cache_write);
-    if let Some(regime) = models::evidence(&facts, tokens, fresh, auto_compacting) {
+    let proved = models::evidence(&facts, tokens, fresh, auto_compacting);
+    if let Some(regime) = proved {
         let _ = models::record_evidence(pulse_dir, surface, model, version, &facts, regime);
     }
+    let at_auto = proved == Some(models::Regime::Auto);
     let store = models::load(pulse_dir);
     let regime = store.regime(surface, model, version, &facts);
-    let (pct, source) = models::resolve(&facts, tokens, peak, regime)?;
-    (source != models::Source::Evidence || store.trusted(model, version)).then_some((pct, source))
+    let ctx = models::resolve(&facts, tokens, peak, regime)
+        .filter(|&(_, source)| source != models::Source::Evidence || store.trusted(model, version));
+    (ctx, at_auto)
 }
 
 /// Fields both hooks and the statusLine report.
@@ -317,6 +335,8 @@ mod tests {
             models::load(&dir).regime("cc", "claude-opus-5-5", V, &facts),
             Some(models::Regime::Auto)
         );
+        // ...and proves this conversation is not raised: its old peak is cleared.
+        assert_eq!(Session::load(&dir, AGENT, "s1").unwrap().peak_tokens, 0);
         // In the terminal the statusLine's own % is never overwritten.
         state::update(&dir, AGENT, "s1", 3, |s| {
             s.model = Some("Opus 5.5".into());
@@ -355,6 +375,16 @@ mod tests {
         )
         .unwrap();
         assert!(!fresh("a"));
+        // A /clear reading the previous conversation's transcript starts at peak 0.
+        let transcript =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/transcript.jsonl");
+        let clear = serde_json::json!({"session_id": "a", "source": "clear", "transcript_path": transcript});
+        handle("SessionStart", &clear.to_string(), &dir, &dir, None, 3).unwrap();
+        let s = Session::load(&dir, AGENT, "a").unwrap();
+        assert_eq!((s.fresh, s.peak_tokens, s.ctx_pct), (true, 0, None));
+        let stop_t = serde_json::json!({"session_id": "a", "transcript_path": transcript});
+        handle("Stop", &stop_t.to_string(), &dir, &dir, None, 3).unwrap();
+        assert_eq!(Session::load(&dir, AGENT, "a").unwrap().peak_tokens, 52_210);
         handle("Stop", &stop("b"), &dir, &dir, None, 4).unwrap(); // joined midway
         assert!(!fresh("b"));
         std::fs::remove_dir_all(&dir).unwrap();
