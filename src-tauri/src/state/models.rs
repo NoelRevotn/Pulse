@@ -77,13 +77,17 @@ fn pct(tokens: u64, window: u64) -> f64 {
 /// The context % for `tokens`, or `None` when it cannot be known for sure.
 pub fn resolve(f: &Facts, tokens: u64, regime: Option<Regime>) -> Option<(f64, Source)> {
     let full = f.full?;
-    if f.compact_disabled || f.legacy {
+    if f.compact_disabled {
         return Some((pct(tokens, full), Source::Rule));
     }
     if let Some(window) = f.configured {
         let window = window.min(full);
         // Past it, Claude Code raised the window to an unknown size.
         return (tokens <= window).then(|| (pct(tokens, window), Source::Rule));
+    }
+    // Before v2.1.334 `auto` was the full window; a configured one still applied.
+    if f.legacy {
+        return Some((pct(tokens, full), Source::Rule));
     }
     let auto = f.auto?.min(full);
     let far_past = tokens as f64 > auto as f64 * RAISED_MARGIN;
@@ -223,8 +227,16 @@ pub fn gather(
         .collect::<Vec<_>>()
         .join("|");
 
+    // A 1M catalog window is only certain for native-1M models, the ones
+    // Claude Code tunes an auto window for. Others (e.g. Sonnet 4.6) run at
+    // 200K unless opted in with `[1m]`, which transcripts do not show, and
+    // CLAUDE_CODE_DISABLE_1M_CONTEXT caps some models at 200K but not others.
+    let full = catalog_window(&paths.claude_dir, model, surface).filter(|&w| {
+        w < 1_000_000 || (auto.is_some() && !truthy("CLAUDE_CODE_DISABLE_1M_CONTEXT"))
+    });
+
     Facts {
-        full: catalog_window(&paths.claude_dir, model, surface),
+        full,
         configured,
         compact_disabled,
         legacy: version
@@ -277,6 +289,11 @@ pub fn surface(entrypoint: Option<&str>) -> &'static str {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Evidence {
     pub regime: Regime,
+    /// Both regimes seen with the same version and prompt state (a scheduled
+    /// task or a huge system prompt raises one conversation): unknown until
+    /// either changes.
+    #[serde(default)]
+    pub conflict: bool,
     /// Evidence only holds for the Claude Code version and prompt state it was seen with.
     pub version: Option<String>,
     pub notice: u64,
@@ -332,7 +349,7 @@ impl Store {
         f: &Facts,
     ) -> Option<Regime> {
         let e = self.evidence.get(&format!("{surface}|{model}"))?;
-        (e.version.as_deref() == version && e.notice == f.notice).then_some(e.regime)
+        (e.version.as_deref() == version && e.notice == f.notice && !e.conflict).then_some(e.regime)
     }
 
     /// The `auto` tier stays off for a model while the self-check on this
@@ -375,14 +392,27 @@ pub fn record_evidence(
 ) -> io::Result<()> {
     let e = Evidence {
         regime,
+        conflict: false,
         version: version.map(String::from),
         notice: f.notice,
     };
     let key = format!("{surface}|{model}");
-    if load(pulse_dir).evidence.get(&key) == Some(&e) {
+    // The stored evidence after this observation.
+    let merged = |old: Option<&Evidence>| match old {
+        Some(o) if o.version == e.version && o.notice == e.notice => Evidence {
+            conflict: o.conflict || o.regime != e.regime,
+            ..o.clone()
+        },
+        _ => e.clone(),
+    };
+    let current = load(pulse_dir).evidence.get(&key).cloned();
+    if current.is_some() && current == Some(merged(current.as_ref())) {
         return Ok(()); // most hooks: nothing new, no lock, no write
     }
-    update(pulse_dir, |s| s.evidence.insert(key, e.clone()) != Some(e))
+    update(pulse_dir, |s| {
+        let new = merged(s.evidence.get(&key));
+        s.evidence.insert(key, new.clone()) != Some(new)
+    })
 }
 
 /// The statusLine self-check: can Pulse's resolution explain Claude's own `pct`?
@@ -485,6 +515,15 @@ mod tests {
             ..auto_facts()
         };
         assert_eq!(resolve(&legacy, 103_700, None), Some((10.0, Source::Rule)));
+        // A configured window applied before v2.1.334 too.
+        let legacy_set = Facts {
+            configured: Some(500_000),
+            ..legacy
+        };
+        assert_eq!(
+            resolve(&legacy_set, 103_700, None),
+            Some((21.0, Source::Rule))
+        );
         let set = Facts {
             configured: Some(500_000),
             ..auto_facts()
@@ -593,6 +632,25 @@ mod tests {
             gather(&paths, &none, None, "unknown", "ccd", None).full,
             None
         );
+        // 1M is only certain for native-1M models (those with an auto window).
+        let catalog = serde_json::json!({"catalog": {"config": {"models": [
+            {"id": M, "runtime": {"max_input_tokens": 1_000_000}},
+            {"id": "claude-sonnet-4-6", "runtime": {"max_input_tokens": 1_000_000}},
+            {"id": "claude-haiku-4-5", "runtime": {"max_input_tokens": 200_000}}]}}});
+        test_write(
+            &dir.join(".claude/cache/model-catalog/org-x-cc.json"),
+            catalog,
+        );
+        assert_eq!(
+            gather(&paths, &none, None, "claude-sonnet-4-6", "cc", None).full,
+            None
+        );
+        assert_eq!(
+            gather(&paths, &none, None, "claude-haiku-4-5", "cc", None).full,
+            Some(200_000)
+        );
+        let no_1m = |k: &str| (k == "CLAUDE_CODE_DISABLE_1M_CONTEXT").then(|| "1".to_string());
+        assert_eq!(gather(&paths, &no_1m, None, M, "cc", None).full, None);
 
         // User top-level < project per-model < managed < env.
         test_write(
@@ -649,6 +707,17 @@ mod tests {
             ..auto_facts()
         };
         assert_eq!(store.regime("ccd", M, Some("2.1.335"), &answered), None);
+        // The opposite regime on the same version makes it ambiguous...
+        record_evidence(&dir, "ccd", M, Some("2.1.335"), &f, Regime::Auto).unwrap();
+        assert_eq!(load(&dir).regime("ccd", M, Some("2.1.335"), &f), None);
+        record_evidence(&dir, "ccd", M, Some("2.1.335"), &f, Regime::Full).unwrap();
+        assert_eq!(load(&dir).regime("ccd", M, Some("2.1.335"), &f), None);
+        // ...until the version changes.
+        record_evidence(&dir, "ccd", M, Some("2.1.336"), &f, Regime::Auto).unwrap();
+        assert_eq!(
+            load(&dir).regime("ccd", M, Some("2.1.336"), &f),
+            Some(Regime::Auto)
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

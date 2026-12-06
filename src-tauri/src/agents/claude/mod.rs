@@ -263,8 +263,13 @@ mod tests {
         let s = Session::load(&dir, AGENT, "s1").unwrap();
         assert_eq!(s.ctx_pct, Some(5.0)); // 52,210 / 1M
         assert_eq!(s.ctx_source, Some(models::Source::Evidence));
-        // ...and an auto compaction below 400K proves the tuned window.
+        // An auto compaction on the same version contradicts it: ambiguous, no %.
         let regime = models::evidence(&facts, 367_867, false, true).unwrap();
+        models::record_evidence(&dir, "cc", "claude-opus-5-5", V, &facts, regime).unwrap();
+        handle("Stop", &payload.to_string(), &dir, &dir, Some(&paths), 4).unwrap();
+        assert_eq!(Session::load(&dir, AGENT, "s1").unwrap().ctx_pct, None);
+        // Alone, an auto compaction below 400K proves the tuned window.
+        std::fs::remove_file(dir.join("models.json")).unwrap();
         models::record_evidence(&dir, "cc", "claude-opus-5-5", V, &facts, regime).unwrap();
         handle("Stop", &payload.to_string(), &dir, &dir, Some(&paths), 4).unwrap();
         assert_eq!(

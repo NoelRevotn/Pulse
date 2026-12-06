@@ -87,7 +87,12 @@ Each % carries a `ctx_source`:
   have shown which window they use. A non-resumed session past 1.25× the auto
   window proves the full window (a turn can overshoot before compacting, so just
   past it proves nothing), and an auto compaction below it proves `auto`.
-  Evidence expires when the version or the prompt state changes.
+  Evidence expires when the version or the prompt state changes. Seeing both regimes on
+  the same version (a scheduled task or a huge system prompt raises one
+  conversation) makes it ambiguous: no % until the version changes.
+- A 1M catalog window is trusted only for native-1M models (those with a cached
+  auto window) and without `CLAUDE_CODE_DISABLE_1M_CONTEXT`; others can run at
+  200K unless opted in with `[1m]`, which transcripts do not show.
 
 Without such certainty, `ctx_pct` stays empty and only tokens are known. `CLAUDE_CONFIG_DIR` is honoured.
 Known limits, all of which give "no %" or a missed override, never a crash: managed
