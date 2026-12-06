@@ -3,6 +3,7 @@
 //! Payload fields are documented in `docs/payloads.md`.
 
 mod statusline;
+mod transcript;
 pub use statusline::statusline;
 
 use crate::state::{self, Event, Session};
@@ -45,11 +46,22 @@ fn handle(event_name: &str, input: &str, dir: &Path, now_ms: u64) -> io::Result<
     let Some(event) = to_event(event_name, &p) else {
         return Ok(());
     };
+    // Read before taking the lock, to keep the lock short.
+    let latest = p
+        .transcript_path
+        .as_deref()
+        .map(Path::new)
+        .and_then(transcript::latest);
     state::update(dir, AGENT, &p.session_id, now_ms, |s| {
         set_location(s, p.cwd, p.transcript_path);
-        // The statusLine's display name ("Opus 5.5") wins over the hook's id once known.
-        if s.model.is_none() {
-            s.model = p.model;
+        if p.model.is_some() {
+            s.model_id = p.model;
+        }
+        if let Some(latest) = latest {
+            if latest.model_id.is_some() {
+                s.model_id = latest.model_id;
+            }
+            s.tokens = Some(latest.tokens);
         }
         s.apply(event, now_ms);
     })
@@ -143,13 +155,27 @@ mod tests {
             assert_eq!(s.status, expected, "{event}");
         }
         let s = Session::load(&dir, AGENT, ID).unwrap();
-        assert_eq!(s.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(s.model_id.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(s.project.as_deref(), Some("project"));
         assert_eq!(s.tools[0].name, "Write");
         assert_eq!(s.tools[0].detail.as_deref(), Some("hello.txt"));
         // The file must not contain any redacted (private) text from the payloads.
         let raw = std::fs::read_to_string(dir.join(format!("claude-{ID}.json"))).unwrap();
         assert!(!raw.contains("<redacted>"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hooks_read_tokens_from_the_transcript() {
+        let dir = temp_dir("transcript");
+        let transcript =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/transcript.jsonl");
+        let payload = serde_json::json!({"session_id": "s1", "transcript_path": transcript});
+        handle("Stop", &payload.to_string(), &dir, 1).unwrap();
+        let s = Session::load(&dir, AGENT, "s1").unwrap();
+        assert_eq!(s.model_id.as_deref(), Some("claude-opus-5-5"));
+        let t = s.tokens.unwrap();
+        assert_eq!(t.input + t.cache_read + t.cache_write, 52210);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
