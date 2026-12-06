@@ -49,7 +49,7 @@ pub fn hook(event_name: &str) {
     }
     if let (Some(dir), Some(pulse_dir)) = (state::sessions_dir(), state::pulse_dir()) {
         let paths = models::Paths::system();
-        let _ = handle(
+        let handled = handle(
             event_name,
             &input,
             &dir,
@@ -57,6 +57,10 @@ pub fn hook(event_name: &str) {
             paths.as_ref(),
             state::now_ms(),
         );
+        // A session starts or the user writes again: make sure the bar is up.
+        if handled.is_ok() && matches!(event_name, "SessionStart" | "UserPromptSubmit") {
+            crate::app::launch::ensure_running(&pulse_dir);
+        }
     }
 }
 

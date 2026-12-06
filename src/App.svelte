@@ -19,6 +19,8 @@
     effort: string | null
     ctx_pct: number | null
     limits: { five_h: { pct: number } | null } | null
+    /** No activity for 15 min: shown last and greyed, and it does not keep the bar open. */
+    inactive: boolean
   }
 
   const LABELS: Record<Status, string> = {
@@ -41,9 +43,18 @@
   /** A session the user picked; null follows the one that most needs them. */
   let pinned: string | null = $state(null)
 
+  /** Some session is active; with none, the bar closes after a grace period. */
+  const anyActive = $derived(sessions.some((s) => !s.inactive))
+  /** Sessions were shown before: "All sessions ended" rather than "No active sessions". */
+  let hadSessions = $state(false)
+  $effect(() => {
+    if (anyActive) hadSessions = true
+  })
   // A picked session that has ended falls back to automatic.
-  const top = $derived(sessions.find((s) => s.session_id === pinned) ?? sessions[0])
-  const index = $derived(sessions.indexOf(top))
+  const top = $derived(
+    anyActive ? (sessions.find((s) => s.session_id === pinned) ?? sessions[0]) : undefined,
+  )
+  const index = $derived(top ? sessions.indexOf(top) : -1)
   const isPinned = $derived(pinned != null && top?.session_id === pinned)
   // Forget a pick once its session has ended, so a later resume is not picked silently.
   $effect(() => {
@@ -51,12 +62,14 @@
   })
   // Shown while the user looks at another session, so nothing urgent is hidden.
   const waitingElsewhere = $derived(
-    sessions.filter((s) => s.status === 'waiting' && s !== top).length,
+    sessions.filter((s) => s.status === 'waiting' && !s.inactive && s !== top).length,
   )
   const label = $derived(
-    top?.status === 'running' && top.status_detail
-      ? `Running: ${top.status_detail}`
-      : top && LABELS[top.status],
+    top?.inactive
+      ? 'Inactive'
+      : top?.status === 'running' && top.status_detail
+        ? `Running: ${top.status_detail}`
+        : top && LABELS[top.status],
   )
   const since = $derived(top && (top.turn_started_at ?? top.updated_at))
   const five = $derived(top?.limits?.five_h?.pct)
@@ -137,7 +150,10 @@
   onwheel={wheel}
   ondblclick={() => (pinned = null)}
 >
-  <div class="pill {top?.status ?? 'idle'}" class:working={top && WORKING.includes(top.status)}>
+  <div
+    class="pill {top && !top.inactive ? top.status : 'idle'}"
+    class:working={top && !top.inactive && WORKING.includes(top.status)}
+  >
     <span class="cap">
       <!-- The brand's pulse rings (assets/logo-small.svg), in the status color. -->
       <svg class="ind" viewBox="0 0 64 64" aria-hidden="true">
@@ -145,10 +161,10 @@
         <circle class="ring" cx="32" cy="32" r="19" fill="none" stroke="currentColor" stroke-width="5.5" opacity=".6" />
       </svg>
       <!-- Only the status is announced; the ticking timer would repeat every second. -->
-      <span class="lbl" role="status">{top ? label : 'No active sessions'}</span>
+      <span class="lbl" role="status">{top ? label : hadSessions ? 'All sessions ended' : 'No active sessions'}</span>
     </span>
     {#if top}
-      {#if WORKING.includes(top.status) && since}
+      {#if !top.inactive && WORKING.includes(top.status) && since}
         <span class="muted mono">{elapsed(now - since)}</span>
       {/if}
       {#if shortModel(top)}

@@ -346,18 +346,48 @@ pub fn sessions_dir() -> Option<PathBuf> {
     Some(pulse_dir()?.join("sessions"))
 }
 
+/// No hook event and no transcript change for this long: the session is
+/// inactive (left open, or its agent died without `SessionEnd`).
+pub const INACTIVE_AFTER_MS: u64 = 15 * 60 * 1000;
+
+/// A session as the bar shows it. Not saved: `inactive` depends on the clock.
+#[derive(Serialize, Debug, Clone)]
+pub struct Shown {
+    #[serde(flatten)]
+    pub session: Session,
+    pub inactive: bool,
+}
+
+/// The latest sign of life: a hook or statusLine update, or the transcript
+/// being written (a long turn can go a while without hooks). Only the
+/// transcript's modification time is read, never its content.
+fn last_activity(s: &Session) -> u64 {
+    let written = s
+        .transcript_path
+        .as_ref()
+        .and_then(|p| fs::metadata(p).ok()?.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    s.updated_at.max(written)
+}
+
 /// Sessions still open (not ended), the one that most needs the user first:
 /// waiting on them, then working, then done, then ready; the latest change
-/// breaks ties. Unreadable files are skipped.
-pub fn active_sessions(dir: &Path) -> Vec<Session> {
+/// breaks ties. Inactive sessions go last, so a forgotten one does not hold
+/// the pill. Unreadable files are skipped.
+pub fn active_sessions(dir: &Path, now_ms: u64) -> Vec<Shown> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut sessions: Vec<Session> = entries
+    let mut sessions: Vec<Shown> = entries
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| serde_json::from_slice::<Session>(&fs::read(e.path()).ok()?).ok())
         .filter(|s| s.status != Status::Idle && !s.session_id.is_empty())
+        .map(|s| Shown {
+            inactive: now_ms.saturating_sub(last_activity(&s)) >= INACTIVE_AFTER_MS,
+            session: s,
+        })
         .collect();
     let urgency = |s: &Session| match s.status {
         Status::Waiting => 0,
@@ -365,7 +395,10 @@ pub fn active_sessions(dir: &Path) -> Vec<Session> {
         Status::Done => 2,
         Status::Ready | Status::Idle => 3,
     };
-    sessions.sort_by_key(|s| (urgency(s), std::cmp::Reverse(s.updated_at)));
+    sessions.sort_by_key(|s| {
+        let s_ = &s.session;
+        (s.inactive, urgency(s_), std::cmp::Reverse(s_.updated_at))
+    });
     sessions
 }
 
@@ -423,12 +456,36 @@ mod tests {
         fs::write(dir.join("claude-broken.json"), "{").unwrap();
         fs::write(dir.join("other.json"), "{}").unwrap(); // valid JSON, not a session
         fs::write(dir.join("claude-x.lock"), "").unwrap();
-        let ids: Vec<String> = active_sessions(&dir)
-            .into_iter()
-            .map(|s| s.session_id)
-            .collect();
-        assert_eq!(ids, ["waiting", "new-run", "old-run", "done", "ready"]);
-        assert!(active_sessions(&dir.join("missing")).is_empty());
+        let ids = |now| -> Vec<String> {
+            active_sessions(&dir, now)
+                .into_iter()
+                .map(|s| s.session.session_id)
+                .collect()
+        };
+        assert_eq!(ids(10), ["waiting", "new-run", "old-run", "done", "ready"]);
+        // 15 min on: the waiting and the old run are inactive and go last.
+        let later = 2 + INACTIVE_AFTER_MS;
+        assert_eq!(
+            ids(later),
+            ["new-run", "done", "ready", "waiting", "old-run"]
+        );
+        assert!(active_sessions(&dir.join("missing"), 10).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_transcript_being_written_keeps_a_session_active() {
+        let dir = temp_dir("transcript-activity");
+        fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join("t.jsonl");
+        fs::write(&transcript, "{}").unwrap();
+        let mut s = Session::new("claude", "long-turn", 1);
+        s.status = Status::Running;
+        s.transcript_path = Some(transcript.to_string_lossy().into_owned());
+        s.save(&dir).unwrap();
+        // The hooks are old, but the transcript was just written.
+        let shown = active_sessions(&dir, now_ms());
+        assert!(!shown[0].inactive);
         fs::remove_dir_all(&dir).unwrap();
     }
 

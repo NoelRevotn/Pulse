@@ -13,6 +13,10 @@ pub mod state;
 
 /// Starts the desktop app (the bar).
 pub fn run() {
+    // One bar at a time: a second one exits before opening a window.
+    let Some(_lock) = state::pulse_dir().and_then(|d| app::launch::lock(&d)) else {
+        return;
+    };
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![app::sessions, app::fit])
         .setup(app::setup)
