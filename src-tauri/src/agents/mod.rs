@@ -9,3 +9,10 @@ pub fn hook(agent: &str, event: &str) {
         claude::hook(event);
     }
 }
+
+/// `pulse statusline <agent>`.
+pub fn statusline(agent: &str) {
+    if agent == claude::AGENT {
+        claude::statusline();
+    }
+}
