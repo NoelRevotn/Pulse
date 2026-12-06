@@ -53,7 +53,14 @@ These rules protect users and are checked in review:
 
 ## Development setup
 
-Setup instructions will be added once the application scaffold lands (see issue #2).
+Prerequisites: [Node.js](https://nodejs.org/) LTS, [Rust](https://rustup.rs/) stable, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS (on Windows, the Visual Studio C++ build tools).
+
+```bash
+npm install
+npm run tauri dev      # run the app with hot reload
+npm run check          # type-check the UI
+cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
 
 ## Changelog
 

@@ -23,3 +23,6 @@ desktop.ini
 
 # Local Claude Code settings (per machine, never shared)
 .claude/settings.local.json
+
+# Local design-tool config
+.impeccable/
