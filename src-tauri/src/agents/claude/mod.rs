@@ -6,7 +6,7 @@ mod statusline;
 mod transcript;
 pub use statusline::statusline;
 
-use crate::state::{self, Event, Session};
+use crate::state::{self, Event, Session, models};
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::{self, Read};
@@ -36,12 +36,18 @@ pub fn hook(event_name: &str) {
     if io::stdin().read_to_string(&mut input).is_err() {
         return;
     }
-    if let Some(dir) = crate::state::sessions_dir() {
-        let _ = handle(event_name, &input, &dir, crate::state::now_ms());
+    if let (Some(dir), Some(pulse_dir)) = (state::sessions_dir(), state::pulse_dir()) {
+        let _ = handle(event_name, &input, &dir, &pulse_dir, state::now_ms());
     }
 }
 
-fn handle(event_name: &str, input: &str, dir: &Path, now_ms: u64) -> io::Result<()> {
+fn handle(
+    event_name: &str,
+    input: &str,
+    dir: &Path,
+    pulse_dir: &Path,
+    now_ms: u64,
+) -> io::Result<()> {
     let p: Payload = serde_json::from_str(input)?;
     let Some(event) = to_event(event_name, &p) else {
         return Ok(());
@@ -52,16 +58,24 @@ fn handle(event_name: &str, input: &str, dir: &Path, now_ms: u64) -> io::Result<
         .as_deref()
         .map(Path::new)
         .and_then(transcript::latest);
+    let model_id = latest.as_ref().and_then(|l| l.model_id.clone()).or(p.model);
+    let ctx_pct = latest.as_ref().zip(model_id.as_deref()).map(|(l, m)| {
+        let t = &l.tokens;
+        models::estimate(pulse_dir, m, t.input + t.cache_read + t.cache_write)
+    });
     state::update(dir, AGENT, &p.session_id, now_ms, |s| {
         set_location(s, p.cwd, p.transcript_path);
-        if p.model.is_some() {
-            s.model_id = p.model;
+        if model_id.is_some() {
+            s.model_id = model_id;
         }
         if let Some(latest) = latest {
-            if latest.model_id.is_some() {
-                s.model_id = latest.model_id;
-            }
             s.tokens = Some(latest.tokens);
+        }
+        // Only the statusLine sets `model`: with it, Claude's own % is kept.
+        // Without it (desktop app), new tokens make an old % stale, so an
+        // untrusted estimate clears it rather than leaving a wrong number.
+        if let (None, Some(pct)) = (&s.model, ctx_pct) {
+            s.ctx_pct = pct;
         }
         s.apply(event, now_ms);
     })
@@ -150,7 +164,7 @@ mod tests {
             ("SessionEnd", "session-end", Status::Idle),
         ];
         for (i, (event, file, expected)) in steps.into_iter().enumerate() {
-            handle(event, &fixture(file), &dir, i as u64).unwrap();
+            handle(event, &fixture(file), &dir, &dir, i as u64).unwrap();
             let s = Session::load(&dir, AGENT, ID).unwrap();
             assert_eq!(s.status, expected, "{event}");
         }
@@ -171,23 +185,42 @@ mod tests {
         let transcript =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/transcript.jsonl");
         let payload = serde_json::json!({"session_id": "s1", "transcript_path": transcript});
-        handle("Stop", &payload.to_string(), &dir, 1).unwrap();
+        handle("Stop", &payload.to_string(), &dir, &dir, 1).unwrap();
         let s = Session::load(&dir, AGENT, "s1").unwrap();
         assert_eq!(s.model_id.as_deref(), Some("claude-opus-5-5"));
         let t = s.tokens.unwrap();
         assert_eq!(t.input + t.cache_read + t.cache_write, 52210);
+        // Nothing learned about the model yet: no context % is made up.
+        assert_eq!(s.ctx_pct, None);
+        // Once the statusLine has proven D = 400k, hooks estimate it.
+        for t in (40_000..300_000).step_by(3_001) {
+            let pct = (100.0 * t as f64 / 400_000.0).round();
+            models::observe(&dir, "claude-opus-5-5", t, pct).unwrap();
+        }
+        handle("Stop", &payload.to_string(), &dir, &dir, 2).unwrap();
+        let s = Session::load(&dir, AGENT, "s1").unwrap();
+        assert_eq!(s.ctx_pct, Some(13.0));
+        // In the terminal the statusLine's own % is never overwritten.
+        state::update(&dir, AGENT, "s1", 3, |s| {
+            s.model = Some("Opus 5.5".into());
+            s.ctx_pct = Some(14.0);
+        })
+        .unwrap();
+        handle("Stop", &payload.to_string(), &dir, &dir, 4).unwrap();
+        let s = Session::load(&dir, AGENT, "s1").unwrap();
+        assert_eq!(s.ctx_pct, Some(14.0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn ignored_events_and_bad_input_write_nothing() {
         let dir = temp_dir("ignored");
-        handle("SubagentStop", &fixture("subagent-stop"), &dir, 0).unwrap();
+        handle("SubagentStop", &fixture("subagent-stop"), &dir, &dir, 0).unwrap();
         let idle = r#"{"session_id":"s1","notification_type":"idle_prompt"}"#;
-        handle("Notification", idle, &dir, 0).unwrap();
-        handle("SomeFutureEvent", r#"{"session_id":"s1"}"#, &dir, 0).unwrap();
-        assert!(handle("Stop", "not json", &dir, 0).is_err());
-        assert!(handle("Stop", r#"{"session_id":"../x"}"#, &dir, 0).is_err());
+        handle("Notification", idle, &dir, &dir, 0).unwrap();
+        handle("SomeFutureEvent", r#"{"session_id":"s1"}"#, &dir, &dir, 0).unwrap();
+        assert!(handle("Stop", "not json", &dir, &dir, 0).is_err());
+        assert!(handle("Stop", r#"{"session_id":"../x"}"#, &dir, &dir, 0).is_err());
         assert!(!dir.exists());
     }
 
@@ -196,7 +229,7 @@ mod tests {
         let dir = temp_dir("corrupt");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("claude-s1.json"), "{ broken").unwrap();
-        handle("Stop", r#"{"session_id":"s1"}"#, &dir, 7).unwrap();
+        handle("Stop", r#"{"session_id":"s1"}"#, &dir, &dir, 7).unwrap();
         assert_eq!(
             Session::load(&dir, AGENT, "s1").unwrap().status,
             Status::Done
