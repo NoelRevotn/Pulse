@@ -192,6 +192,13 @@ impl Session {
     }
 }
 
+/// Current time in Unix milliseconds.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 /// `~/.pulse/sessions`.
 pub fn sessions_dir() -> Option<PathBuf> {
     Some(std::env::home_dir()?.join(".pulse").join("sessions"))
