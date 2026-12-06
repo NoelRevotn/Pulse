@@ -57,8 +57,10 @@ pub fn hook(event_name: &str) {
             paths.as_ref(),
             state::now_ms(),
         );
-        // A session starts or the user writes again: make sure the bar is up.
-        if handled.is_ok() && matches!(event_name, "SessionStart" | "UserPromptSubmit") {
+        // Any sign of life makes sure the bar is up: it may have closed while
+        // every session was inactive (say, a permission prompt left for a while).
+        // The check is a lock attempt, well under a millisecond.
+        if handled.is_ok() && event_name != "SessionEnd" {
             crate::app::launch::ensure_running(&pulse_dir);
         }
     }

@@ -161,7 +161,13 @@
         <circle class="ring" cx="32" cy="32" r="19" fill="none" stroke="currentColor" stroke-width="5.5" opacity=".6" />
       </svg>
       <!-- Only the status is announced; the ticking timer would repeat every second. -->
-      <span class="lbl" role="status">{top ? label : hadSessions ? 'All sessions ended' : 'No active sessions'}</span>
+      <span class="lbl" role="status">{top
+          ? label
+          : sessions.length
+            ? 'All sessions inactive'
+            : hadSessions
+              ? 'All sessions ended'
+              : 'No active sessions'}</span>
     </span>
     {#if top}
       {#if !top.inactive && WORKING.includes(top.status) && since}
