@@ -1,0 +1,13 @@
+# Store text files with LF in the repo and check them out with LF on every OS,
+# so formatters (rustfmt, prettier) and CI behave the same on Windows and macOS.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.icns binary
