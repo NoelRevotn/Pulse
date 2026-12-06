@@ -3,6 +3,7 @@
 //! `~/.pulse/sessions` with a file watcher and remembers where it was dragged.
 //! The automatic lifecycle (#11) and visibility controls (#12) come later.
 
+pub mod details;
 pub mod launch;
 pub mod visibility;
 

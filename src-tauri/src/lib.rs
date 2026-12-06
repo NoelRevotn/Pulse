@@ -21,7 +21,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app::sessions,
             app::fit,
-            app::visibility::hide
+            app::visibility::hide,
+            app::details::open_details,
+            app::details::reveal
         ])
         .setup(app::setup)
         .run(tauri::generate_context!())
