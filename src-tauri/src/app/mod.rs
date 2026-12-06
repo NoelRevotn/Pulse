@@ -16,7 +16,7 @@ use tauri::{
 /// Where the pill was left, in `~/.pulse`.
 const PLACE_FILE: &str = "bar.json";
 /// Gap between the top of the screen's work area and the pill, logical px.
-const TOP_GAP: f64 = 8.0;
+const TOP_GAP: f64 = 4.0; // plus the 4 px frame above the pill: 8 px
 /// Writes wait for the drag to settle.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 /// Moves before this time (Unix ms) are Pulse's own, not a drag: not saved,
@@ -226,13 +226,13 @@ mod tests {
         };
         assert_eq!(initial_place(Some(&left), &screens, MAIN, 1.5), (-960, 300));
         // First run, or the screen is gone: top center of the primary screen.
-        assert_eq!(initial_place(None, &screens, MAIN, 1.5), (1280, 12));
+        assert_eq!(initial_place(None, &screens, MAIN, 1.5), (1280, 6));
         assert_eq!(
             initial_place(Some(&left), &screens[1..], MAIN, 1.0),
-            (1280, 8)
+            (1280, 4)
         );
         // Same name but the point is off it (resolution changed).
         let off = Place { y: 5000, ..left };
-        assert_eq!(initial_place(Some(&off), &screens, MAIN, 1.0), (1280, 8));
+        assert_eq!(initial_place(Some(&off), &screens, MAIN, 1.0), (1280, 4));
     }
 }
