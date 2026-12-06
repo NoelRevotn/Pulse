@@ -18,10 +18,20 @@
     model_id: string | null
     effort: string | null
     ctx_pct: number | null
-    limits: { five_h: { pct: number } | null } | null
+    limits: { five_h: Limit | null; seven_d: Limit | null } | null
+    started_at: number
+    cwd: string | null
+    project: string | null
+    branch: string | null
+    /** The latest reply's usage. */
+    tokens: { in: number; out: number; cache_read: number; cache_write: number } | null
+    cost_usd: number | null
     /** No activity for 15 min: shown last and greyed, and it does not keep the bar open. */
     inactive: boolean
   }
+
+  /** `resets_at` in Unix seconds. */
+  type Limit = { pct: number; resets_at: number | null }
 
   const LABELS: Record<Status, string> = {
     ready: 'Ready',
@@ -38,6 +48,17 @@
   /** The global show/hide shortcut, registered in src-tauri/src/app/visibility.rs. */
   const SHORTCUT = navigator.userAgent.includes('Mac') ? '⌥⌘P' : 'Ctrl+Alt+P'
   const WORKING: Status[] = ['thinking', 'running', 'waiting', 'compacting']
+  // The hover card (chosen in hover-card-c2.html and hover-card-deploy.html).
+  // Defaults: sections (H1) and morph; Settings (#16) will offer
+  // 'bars' (C2), 'tiles-first' (H4) and 'cascade'.
+  const CARD_LAYOUT: 'sections' | 'bars' | 'tiles-first' = 'sections'
+  const CARD_UNFOLD: 'morph' | 'cascade' = 'morph'
+  /** Hover this long before the card opens, so passing over the pill does not open it. */
+  const OPEN_AFTER_MS = 350
+  const CLOSE_AFTER_MS = 300
+  /** The fold back, then the window shrinks to the pill. */
+  const FOLD_MS = 320
+  const CARD_MIN_WIDTH = 400
 
   let sessions: Session[] = $state([])
   /** The app is about to quit: play the exit animation. */
@@ -78,7 +99,10 @@
         : top && LABELS[top.status],
   )
   const since = $derived(top && (top.turn_started_at ?? top.updated_at))
-  const five = $derived(top?.limits?.five_h?.pct)
+  /** A limit whose window has reset since it was reported: its % is stale, so none is shown. */
+  const current = (l: Limit | null | undefined) =>
+    l && (l.resets_at == null || l.resets_at * 1000 > now) ? l : null
+  const five = $derived(current(top?.limits?.five_h)?.pct)
 
   /** "Opus 5.5" from the statusLine, or from an id like "claude-opus-5-5". */
   function shortModel(s: Session): string | null {
@@ -96,6 +120,70 @@
     if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
     return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`
   }
+
+  /** 12400 → "12.4k". */
+  function count(n: number): string {
+    if (n < 1000) return `${n}`
+    // 999 950 rounds to 1000k: show it as 1M.
+    if (n < 999_950) return `${+(n / 1e3).toFixed(1)}k`
+    return `${+(n / 1e6).toFixed(1)}M`
+  }
+
+  function resets(l: Limit): string | null {
+    if (l.resets_at == null) return null
+    const min = Math.ceil((l.resets_at * 1000 - now) / 60_000)
+    if (min < 60) return `resets in ${min}m`
+    if (min < 1440) return `resets in ${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m`
+    // English UI, 24 h clock: fits the column in any locale.
+    const at = new Date(l.resets_at * 1000)
+    return `resets ${at.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
+  }
+
+  function usd(s: Session): string | null {
+    if (s.cost_usd == null) return null
+    return s.cost_usd > 0 && s.cost_usd < 0.01 ? '<$0.01' : `$${s.cost_usd.toFixed(2)}`
+  }
+
+  // Card: `open` puts it on screen (the window grows to it); `unfolded` then
+  // runs the unfold, so the window is already big enough when it starts.
+  let open = $state(false)
+  let unfolded = $state(false)
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined
+  let pillWidth = $state(0)
+  let bodyHeight = $state(0)
+  const cardWidth = $derived(Math.max(CARD_MIN_WIDTH, pillWidth))
+  const cardHeight = $derived(32 + bodyHeight)
+  function hoverIn() {
+    clearTimeout(hoverTimer)
+    // Back while folding: unfold again at once.
+    if (open) {
+      unfolded = true
+      return
+    }
+    hoverTimer = setTimeout(() => {
+      // Never mid-drag: the window would resize while the OS moves it.
+      if (!top || top.inactive || leaving || press) return
+      open = true
+      requestAnimationFrame(() => requestAnimationFrame(() => (unfolded = open)))
+    }, OPEN_AFTER_MS)
+  }
+  function hoverOut() {
+    clearTimeout(hoverTimer)
+    if (!open) return
+    hoverTimer = setTimeout(() => {
+      unfolded = false
+      hoverTimer = setTimeout(() => (open = false), FOLD_MS)
+    }, CLOSE_AFTER_MS)
+  }
+  // Nothing to show any more, or the bar is going away: no card.
+  $effect(() => {
+    if (leaving || !top || top.inactive) {
+      clearTimeout(hoverTimer)
+      if (!open) return
+      unfolded = false
+      hoverTimer = setTimeout(() => (open = false), FOLD_MS)
+    }
+  })
 
   /** Shows the next (+1) or previous (-1) session and keeps it. */
   function step(by: number) {
@@ -115,6 +203,7 @@
   let press: { x: number; y: number } | null = null
   function down(e: MouseEvent) {
     press = e.button === 0 ? { x: e.screenX, y: e.screenY } : null
+    if (press && !open) clearTimeout(hoverTimer)
   }
   function move(e: MouseEvent) {
     // Released outside the pill: no button held any more, so no drag.
@@ -172,6 +261,10 @@
   onmouseup={() => (press = null)}
   onwheel={wheel}
   ondblclick={() => (pinned = null)}
+  onmouseenter={hoverIn}
+  onmouseleave={hoverOut}
+  style:min-width={open ? `${cardWidth}px` : null}
+  style:min-height={open ? `${cardHeight}px` : null}
 >
   <div
     class="pill {top && !top.inactive ? top.status : 'idle'}"
@@ -179,6 +272,8 @@
     class:empty={!top}
     class:entered
     class:leaving
+    class:open
+    bind:offsetWidth={pillWidth}
   >
     <!-- The brand rings alone, before the pill stretches out from them. -->
     <svg class="seed" viewBox="0 0 64 64" aria-hidden="true">
@@ -241,7 +336,10 @@
       {/if}
     {/if}
   </div>
-  {#if top && !leaving}
+  {#if open && top}
+    {@render card(top)}
+  {/if}
+  {#if top && !leaving && !open}
     <!-- Under the pill, in the frame's transparent margin: shown on hover
          without moving the pill or resizing the window. -->
     <button
@@ -257,6 +355,125 @@
   {/if}
 </div>
 
+{#snippet bar(pct: number)}
+  <span class="bar" class:warn={pct >= CTX_WARN} class:high={pct >= CTX_HIGH} aria-hidden="true"
+    ><i style="width: {Math.max(0, Math.min(100, pct))}%"></i></span
+  >
+{/snippet}
+
+{#snippet context(s: Session)}
+  {@const t = s.tokens}
+  {#if s.ctx_pct != null}
+    <div class="line">
+      {@render bar(s.ctx_pct)}<span class="val mono">{Math.round(s.ctx_pct)}%</span>
+      <span class="sub mono dim">{t ? `${count(t.in + t.cache_read + t.cache_write)} tokens` : ''}</span>
+    </div>
+  {:else}
+    <span class="dim">Not known yet</span>
+  {/if}
+{/snippet}
+
+{#snippet limits(s: Session)}
+  {#each [['5h', current(s.limits?.five_h)], ['7d', current(s.limits?.seven_d)]] as const as [name, l] (name)}
+    {#if l}
+      <div class="line">
+        <span class="lab k">{name}</span>{@render bar(l.pct)}<span class="val mono">{Math.round(l.pct)}%</span>
+        <span class="sub dim">{resets(l) ?? ''}</span>
+      </div>
+    {/if}
+  {/each}
+{/snippet}
+
+<!-- C2's bars: the detail sits next to the name. -->
+{#snippet bars(s: Session)}
+  {@const t = s.tokens}
+  {#each [['Context', s.ctx_pct, t ? `${count(t.in + t.cache_read + t.cache_write)} tokens` : null], ['5-hour limit', current(s.limits?.five_h)?.pct, s.limits?.five_h && resets(s.limits.five_h)], ['7-day limit', current(s.limits?.seven_d)?.pct, s.limits?.seven_d && resets(s.limits.seven_d)]] as const as [name, pct, detail] (name)}
+    {#if pct != null}
+      <div class="c2b">
+        <div class="top">
+          <span class="k">{name}{#if detail}<span class="dim"> · {detail}</span>{/if}</span>
+          <span class="mono">{Math.round(pct)}%</span>
+        </div>
+        {@render bar(pct)}
+      </div>
+    {/if}
+  {/each}
+{/snippet}
+
+{#snippet tiles(s: Session)}
+  {@const t = s.tokens}
+  <div class="tiles">
+    <div class="tile">
+      <span class="K">MODEL</span><span class="v">{shortModel(s) ?? '—'}</span>
+      <span class="s">{s.effort ? `${s.effort} effort` : ''}</span>
+    </div>
+    <div class="tile" title="The latest reply">
+      <span class="K">LAST REPLY</span><span class="v mono">{t ? `${count(t.in)} in` : '—'}</span>
+      <span class="s mono">{t ? `${count(t.out)} out` : ''}</span>
+    </div>
+    <div class="tile">
+      <span class="K">CACHE</span><span class="v mono">{t ? count(t.cache_read) : '—'}</span>
+      <span class="s mono">{t ? `${count(t.cache_write)} written` : ''}</span>
+    </div>
+    <div class="tile" title={s.limits ? 'What this usage would cost on the API' : 'Session cost'}>
+      <span class="K">TIME</span><span class="v mono">{elapsed(now - s.started_at)}</span>
+      <span class="s mono">{usd(s) ? `${usd(s)}${s.limits ? ' API' : ''}` : ''}</span>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet card(s: Session)}
+  {@const hasLimits = !!(current(s.limits?.five_h) || current(s.limits?.seven_d))}
+  <!-- svelte-ignore a11y_no_static_element_interactions: only keeps the pill's mouse shortcuts off the card -->
+  <div
+    class="card {CARD_UNFOLD}"
+    class:unfolded
+    ondblclick={(e) => e.stopPropagation()}
+    onwheel={(e) => e.stopPropagation()}
+    style:--pw="{pillWidth}px"
+    style:--cw="{cardWidth}px"
+    style:--ch="{cardHeight}px"
+  >
+    <div class="surf"></div>
+    <div class="body" bind:offsetHeight={bodyHeight}>
+      {#if CARD_LAYOUT === 'bars'}
+        <div class="blk" style:--i="0">{@render bars(s)}</div>
+        <div class="blk" style:--i="1">{@render tiles(s)}</div>
+      {:else}
+        {#if CARD_LAYOUT === 'tiles-first'}
+          <div class="blk" style:--i="0">{@render tiles(s)}</div>
+        {/if}
+        <div class="sec" style:--i="1"><span class="K">CONTEXT</span>{@render context(s)}</div>
+        {#if hasLimits}
+          <div class="sec" style:--i="2"><span class="K">USAGE LIMITS</span>{@render limits(s)}</div>
+        {/if}
+        {#if CARD_LAYOUT === 'sections'}
+          <div class="sec" style:--i="3"><span class="K">THIS SESSION</span>{@render tiles(s)}</div>
+        {/if}
+      {/if}
+      <div class="foot" style:--i="4">
+        <span class="loc mono" title={s.cwd ?? undefined}>
+          <span class="muted">{s.project ?? s.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? ''}</span>
+          {#if s.branch}<span class="branch muted">{s.branch}</span>{/if}
+        </span>
+        <span class="sp"></span>
+        <button
+          class="btn icon"
+          onmousedown={(e) => e.stopPropagation()}
+          ondblclick={(e) => e.stopPropagation()}
+          onclick={() => invoke('hide')}
+          title="Hide · {SHORTCUT} shows it again"
+          aria-label="Hide the bar; {SHORTCUT} shows it again"
+        >
+          <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 6.5 5 3.5 8 6.5" /></svg>
+        </button>
+        <!-- The Details window arrives in #15. -->
+        <button class="btn" disabled title="Details · coming soon">Details</button>
+      </div>
+    </div>
+  </div>
+{/snippet}
+
 <style>
   /* Slate · Cyan, dark. Themes arrive in #17. */
   :global(html, body) {
@@ -271,6 +488,8 @@
     position: relative;
     display: inline-block;
     padding: 4px 12px 16px;
+    /* Centers the pill over a wider card. */
+    text-align: center;
   }
 
   .pill {
@@ -390,6 +609,274 @@
   }
   .meter.high i {
     background: #ff6b6b;
+  }
+
+  /* Hover card: the pill stays as its header; a surface grows from the
+     pill's own to the card, and the content shows on it. */
+  .pill.open::before {
+    opacity: 0;
+  }
+  .card {
+    --border: #283240;
+    --text: #e6edf5;
+    --muted: #8fa0b3;
+    --dim: #5d6b7c;
+    position: absolute;
+    z-index: 0;
+    top: 4px;
+    left: 50%;
+    width: var(--cw);
+    height: var(--ch);
+    transform: translateX(-50%);
+    color: var(--text);
+    font: 500 12.5px/1.3 Inter, sans-serif;
+    text-align: left;
+  }
+  .card .surf {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: var(--pw);
+    height: 32px;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: linear-gradient(180deg, #1b222c, #151a21);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 4px 14px rgba(0, 0, 0, 0.35);
+  }
+  .card.unfolded .surf {
+    width: var(--cw);
+    height: var(--ch);
+  }
+  .card .body {
+    position: absolute;
+    top: 32px;
+    left: 0;
+    right: 0;
+    padding: 4px 14px 10px;
+    box-sizing: border-box;
+    opacity: 0;
+  }
+  .card.unfolded .body {
+    opacity: 1;
+  }
+  /* Morph: the surface grows; the content comes in as it settles. */
+  .morph .surf {
+    transition:
+      width 0.3s cubic-bezier(0.4, 0, 0.6, 1),
+      height 0.3s cubic-bezier(0.4, 0, 0.6, 1);
+  }
+  .morph.unfolded .surf {
+    transition:
+      width 0.42s cubic-bezier(0.2, 0.9, 0.25, 1),
+      height 0.42s cubic-bezier(0.2, 0.9, 0.25, 1);
+  }
+  .morph .body {
+    transition: opacity 0.12s;
+  }
+  .morph.unfolded .body {
+    transition: opacity 0.19s 0.23s;
+  }
+  /* Cascade: the surface opens quickly, then each block drops in. */
+  .cascade .surf {
+    transition:
+      width 0.2s cubic-bezier(0.4, 0, 0.6, 1) 0.08s,
+      height 0.2s cubic-bezier(0.4, 0, 0.6, 1) 0.08s;
+  }
+  .cascade.unfolded .surf {
+    transition:
+      width 0.2s cubic-bezier(0.3, 0.7, 0.4, 1),
+      height 0.2s cubic-bezier(0.3, 0.7, 0.4, 1);
+  }
+  .cascade .body {
+    opacity: 1;
+  }
+  .cascade .body > * {
+    opacity: 0;
+    transform: translateY(-14px);
+    transition:
+      opacity 0.1s,
+      transform 0.1s;
+  }
+  .cascade.unfolded .body > * {
+    opacity: 1;
+    transform: none;
+    transition:
+      opacity 0.26s calc(0.17s + var(--i) * 70ms),
+      transform 0.26s cubic-bezier(0.34, 1.45, 0.5, 1) calc(0.17s + var(--i) * 70ms);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .card .surf,
+    .card .body,
+    .card .body > * {
+      transition: opacity 0.15s !important;
+      transform: translateX(-50%);
+    }
+    .card .body,
+    .card .body > * {
+      transform: none;
+    }
+  }
+  .K {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--dim);
+    font: 600 10px Inter, sans-serif;
+    letter-spacing: 0.08em;
+  }
+  .k {
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .dim {
+    color: var(--dim);
+  }
+  .sec,
+  .blk {
+    padding: 8px 0;
+  }
+  .body > * + :is(.sec, .blk) {
+    border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  }
+  .bar {
+    display: block;
+    flex: 1;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .bar i {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: #38c8f0;
+  }
+  .bar.warn i {
+    background: #f2b544;
+  }
+  .bar.high i {
+    background: #ff6b6b;
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .line + .line {
+    margin-top: 6px;
+  }
+  .line .lab {
+    width: 18px;
+  }
+  .line .val {
+    width: 34px;
+    text-align: right;
+  }
+  .line .sub {
+    width: 124px;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .c2b + .c2b {
+    margin-top: 9px;
+  }
+  .c2b .top {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 7px 8px;
+    border-radius: 9px;
+    background: #1d2530;
+  }
+  .tile .K {
+    margin: 0;
+  }
+  .tile .v,
+  .tile .s {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tile .s {
+    min-height: 1.3em;
+    color: var(--dim);
+    font-size: 10.5px;
+  }
+  .foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 -14px;
+    padding: 9px 14px 0;
+    border-top: 1px solid var(--border);
+  }
+  .loc {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+  }
+  .loc span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .branch::before {
+    content: '⎇ ';
+    color: var(--dim);
+  }
+  .sp {
+    flex: 1;
+  }
+  .btn {
+    padding: 5px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--border);
+    color: var(--text);
+    font: 600 12px Inter, sans-serif;
+    cursor: pointer;
+  }
+  .btn:disabled {
+    color: var(--muted);
+    cursor: default;
+  }
+  .btn.icon {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: none;
+    color: var(--muted);
+  }
+  .btn.icon:hover {
+    color: var(--text);
+  }
+  .btn.icon svg {
+    width: 10px;
+    height: 10px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   /* Drops out from behind the pill's bottom center on hover. */
