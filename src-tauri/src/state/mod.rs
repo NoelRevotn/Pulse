@@ -4,6 +4,8 @@
 //! Adapters in `agents/` turn each agent's payloads into an [`Event`]; this
 //! module only knows normalized types, so the bar works the same for any agent.
 
+pub mod models;
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -182,13 +184,7 @@ impl Session {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         let path = session_path(dir, &self.agent, &self.session_id)?;
         fs::create_dir_all(dir)?;
-        // Unique per process so two writers never share a temp file.
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        // shortcut: on Windows rename fails if a reader holds the file open; retry is #19 hardening.
-        fs::rename(&tmp, &path).inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })
+        write_atomic(&path, &serde_json::to_vec_pretty(self)?)
     }
 
     pub fn load(dir: &Path, agent: &str, session_id: &str) -> io::Result<Self> {
@@ -256,6 +252,18 @@ pub fn update(
         .unwrap_or_else(|_| Session::new(agent, session_id, now_ms));
     change(&mut s);
     s.save(dir)
+}
+
+/// Writes through a temp file and a rename: readers see the old file or the
+/// new one, never half of each.
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // Unique per process so two writers never share a temp file.
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    // shortcut: on Windows rename fails if a reader holds the file open; retry is #19 hardening.
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
 }
 
 /// A lock file that exists while held and is removed on drop.

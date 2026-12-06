@@ -4,7 +4,7 @@
 //! drawn in the terminal UI and never reaches the model.
 
 use super::{AGENT, set_location};
-use crate::state::{self, Limit, Limits, Session};
+use crate::state::{self, Limit, Limits, Session, models};
 use serde::Deserialize;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -18,6 +18,8 @@ pub const PREVIOUS_FILE: &str = "statusline-previous.json";
 #[serde(default)]
 struct Payload {
     session_id: String,
+    /// `null` in the render after a session ends, which divides by the full window.
+    prompt_id: Option<String>,
     cwd: Option<String>,
     transcript_path: Option<String>,
     model: Model,
@@ -44,6 +46,8 @@ struct Cost {
 struct ContextWindow {
     /// `null` until the first reply.
     used_percentage: Option<f64>,
+    /// Context size: equals the transcript's input + cache read + cache write.
+    total_input_tokens: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -75,7 +79,8 @@ pub fn statusline() {
         return;
     }
     let session = state::sessions_dir().and_then(|dir| record(&input, &dir).ok());
-    let previous = state::pulse_dir().and_then(|dir| previous_command(&dir));
+    let pulse_dir = state::pulse_dir();
+    let previous = pulse_dir.as_deref().and_then(previous_command);
     let line = match previous {
         Some(command) => run_previous(&command, &input).unwrap_or_default(),
         None => session
@@ -83,7 +88,13 @@ pub fn statusline() {
             .unwrap_or_default()
             .into_bytes(),
     };
-    let _ = io::stdout().write_all(&line);
+    let mut out = io::stdout();
+    let _ = out.write_all(&line);
+    let _ = out.flush();
+    // After printing, so a busy models.json lock never delays the line.
+    if let Some(dir) = pulse_dir {
+        let _ = learn(&input, &dir);
+    }
 }
 
 /// Saves the statusLine metrics into the session. Never touches the status:
@@ -123,6 +134,22 @@ fn record(input: &[u8], dir: &Path) -> io::Result<Session> {
         saved = Some(s.clone());
     })?;
     saved.ok_or_else(|| io::ErrorKind::Other.into())
+}
+
+/// Feeds Claude's own context % into the per-model calibration, so the
+/// desktop app can estimate it later from transcript tokens.
+fn learn(input: &[u8], pulse_dir: &Path) -> io::Result<()> {
+    let p: Payload = serde_json::from_slice(input)?;
+    let cw = &p.context_window;
+    if let (Some(_), Some(model), Some(tokens), Some(pct)) = (
+        &p.prompt_id,
+        &p.model.id,
+        cw.total_input_tokens,
+        cw.used_percentage,
+    ) {
+        models::observe(pulse_dir, model, tokens, pct)?;
+    }
+    Ok(())
 }
 
 /// The `command` of the user's previous statusLine, if `pulse setup` saved one.
@@ -245,6 +272,24 @@ mod tests {
         let s = record(&fixture("statusline-start"), &dir).unwrap();
         assert_eq!(s.ctx_pct, Some(13.0));
         assert_eq!(Session::load(&dir, AGENT, id).unwrap(), s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn learns_context_divisor_but_not_from_exit_render() {
+        let dir = temp_dir("learn");
+        learn(&fixture("statusline-start"), &dir).unwrap(); // null %: nothing to learn
+        assert!(!dir.join("models.json").exists());
+        let mut exit: serde_json::Value = serde_json::from_slice(&fixture("statusline")).unwrap();
+        exit["prompt_id"] = serde_json::Value::Null;
+        learn(exit.to_string().as_bytes(), &dir).unwrap();
+        assert!(!dir.join("models.json").exists());
+        learn(&fixture("statusline"), &dir).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("models.json")).unwrap()).unwrap();
+        let d_lo = saved["claude-opus-5-5"]["d_lo"].as_f64().unwrap();
+        let d_hi = saved["claude-opus-5-5"]["d_hi"].as_f64().unwrap();
+        assert!(d_lo < 400_000.0 && 400_000.0 < d_hi); // 52,210 tokens at 13%
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
