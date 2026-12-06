@@ -3,7 +3,9 @@
 //! `~/.pulse/sessions` with a file watcher and remembers where it was dragged.
 //! The automatic lifecycle (#11) and visibility controls (#12) come later.
 
-use crate::state::{self, Session};
+pub mod launch;
+
+use crate::state::{self, Shown};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,6 +21,10 @@ const PLACE_FILE: &str = "bar.json";
 const TOP_GAP: f64 = 4.0; // plus the 4 px frame above the pill: 8 px
 /// Writes wait for the drag to settle.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
+/// With no active session, the bar closes after this long.
+const CLOSE_AFTER_MS: u64 = 10_000;
+/// Time for the pill's exit animation (0.6 s in App.svelte) before quitting.
+const LEAVE_ANIMATION: Duration = Duration::from_millis(650);
 /// Moves before this time (Unix ms) are Pulse's own, not a drag: not saved,
 /// so the pill only sticks to a place the user chose.
 static OWN_MOVE_UNTIL: AtomicU64 = AtomicU64::new(0);
@@ -76,9 +82,9 @@ fn initial_place(
 
 /// Open sessions, the one that most needs the user first.
 #[tauri::command]
-pub fn sessions() -> Vec<Session> {
+pub fn sessions() -> Vec<Shown> {
     state::sessions_dir()
-        .map(|d| state::active_sessions(&d))
+        .map(|d| state::active_sessions(&d, state::now_ms()))
         .unwrap_or_default()
 }
 
@@ -181,7 +187,19 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
     });
 }
 
-/// Sends the open sessions to the UI whenever a session file changes.
+/// When the bar should close: `idle_since` is when the last active session
+/// went away. Returns the new `idle_since` and whether to exit now.
+fn countdown(any_active: bool, idle_since: Option<u64>, now_ms: u64) -> (Option<u64>, bool) {
+    if any_active {
+        return (None, false);
+    }
+    let since = idle_since.unwrap_or(now_ms);
+    (Some(since), now_ms.saturating_sub(since) >= CLOSE_AFTER_MS)
+}
+
+/// Sends the open sessions to the UI whenever a session file changes, and on
+/// a timer, since a session turns inactive with no file event. Closes the
+/// app once no session has been active for `CLOSE_AFTER_MS`.
 fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
     use notify::Watcher;
     std::fs::create_dir_all(&dir)?;
@@ -190,10 +208,27 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
     watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
     std::thread::spawn(move || {
         let _watcher = watcher; // lives as long as this thread
-        while rx.recv().is_ok() {
-            // One save is several file events (temp file, rename, lock): send once.
-            while rx.recv_timeout(Duration::from_millis(15)).is_ok() {}
-            let _ = app.emit("sessions", state::active_sessions(&dir));
+        let mut idle_since = None;
+        loop {
+            let now = state::now_ms();
+            let shown = state::active_sessions(&dir, now);
+            let close;
+            (idle_since, close) = countdown(shown.iter().any(|s| !s.inactive), idle_since, now);
+            if close {
+                let _ = app.emit("closing", ());
+                std::thread::sleep(LEAVE_ANIMATION);
+                app.exit(0);
+                return;
+            }
+            let _ = app.emit("sessions", shown);
+            // Every second while counting down, so the exit is on time.
+            let wait = Duration::from_secs(if idle_since.is_some() { 1 } else { 30 });
+            match rx.recv_timeout(wait) {
+                // One save is several file events (temp file, rename, lock): send once.
+                Ok(_) => while rx.recv_timeout(Duration::from_millis(15)).is_ok() {},
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
         }
     });
     Ok(())
@@ -215,6 +250,23 @@ mod tests {
         w: 2560,
         h: 1400,
     };
+
+    #[test]
+    fn the_bar_closes_after_a_quiet_grace_period() {
+        assert_eq!(countdown(true, None, 100), (None, false));
+        // The last session ends: the countdown starts.
+        assert_eq!(countdown(false, None, 100), (Some(100), false));
+        assert_eq!(
+            countdown(false, Some(100), 100 + CLOSE_AFTER_MS - 1),
+            (Some(100), false)
+        );
+        assert_eq!(
+            countdown(false, Some(100), 100 + CLOSE_AFTER_MS),
+            (Some(100), true)
+        );
+        // A new session meanwhile cancels it.
+        assert_eq!(countdown(true, Some(100), 5_000), (None, false));
+    }
 
     #[test]
     fn the_pill_returns_where_it_was_left_while_that_screen_exists() {

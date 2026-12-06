@@ -11,6 +11,7 @@ fn run_hook(home: &Path, args: &[&str], stdin: &str) -> std::process::Output {
         // `home_dir` reads USERPROFILE on Windows and HOME elsewhere.
         .env("USERPROFILE", home)
         .env("HOME", home)
+        .env("PULSE_NO_BAR", "1") // the bar's own launch is tested by hand
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

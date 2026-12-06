@@ -49,7 +49,7 @@ pub fn hook(event_name: &str) {
     }
     if let (Some(dir), Some(pulse_dir)) = (state::sessions_dir(), state::pulse_dir()) {
         let paths = models::Paths::system();
-        let _ = handle(
+        let handled = handle(
             event_name,
             &input,
             &dir,
@@ -57,6 +57,12 @@ pub fn hook(event_name: &str) {
             paths.as_ref(),
             state::now_ms(),
         );
+        // Any sign of life makes sure the bar is up: it may have closed while
+        // every session was inactive (say, a permission prompt left for a while).
+        // The check is a lock attempt, well under a millisecond.
+        if handled.is_ok() && event_name != "SessionEnd" {
+            crate::app::launch::ensure_running(&pulse_dir);
+        }
     }
 }
 
