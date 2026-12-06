@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in Pulse does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please remove any prompt text, file contents or secrets before posting.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you see, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start a Claude Code session in a terminal
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: pulse-version
+    attributes:
+      label: Pulse version
+      placeholder: "1.0.0-beta.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Where does the agent run?
+      options:
+        - Terminal
+        - Claude desktop app (Code tab)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent version
+      description: For Claude Code, the output of `claude --version`.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots or relevant lines from `~/.pulse/` (no prompt text, please).
