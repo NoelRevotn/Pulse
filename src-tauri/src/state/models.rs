@@ -153,13 +153,14 @@ pub struct Paths {
 
 impl Paths {
     pub fn system() -> Option<Self> {
-        let (claude_dir, claude_json) = match std::env::var_os("CLAUDE_CONFIG_DIR") {
-            Some(dir) => (PathBuf::from(&dir), PathBuf::from(dir).join(".claude.json")),
-            None => {
-                let home = std::env::home_dir()?;
-                (home.join(".claude"), home.join(".claude.json"))
-            }
-        };
+        let (claude_dir, claude_json) =
+            match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+                Some(dir) => (PathBuf::from(&dir), PathBuf::from(dir).join(".claude.json")),
+                None => {
+                    let home = std::env::home_dir()?;
+                    (home.join(".claude"), home.join(".claude.json"))
+                }
+            };
         Some(Self {
             claude_dir,
             claude_json,
