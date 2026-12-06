@@ -397,7 +397,8 @@
     position: absolute;
     z-index: 0;
     left: 50%;
-    top: 32px;
+    top: 31px;
+    box-sizing: border-box;
     width: 18px;
     height: 18px;
     margin-left: -9px;
@@ -407,7 +408,8 @@
     border: 1px solid var(--border);
     border-radius: 50%;
     background: linear-gradient(180deg, #1b222c, #151a21);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+    /* Small enough to end inside the window's bottom edge. */
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
     color: var(--muted);
     cursor: pointer;
     opacity: 0;
