@@ -20,6 +20,8 @@ struct Payload {
     session_id: String,
     /// `null` in the render after a session ends, which divides by the full window.
     prompt_id: Option<String>,
+    /// Claude Code version, e.g. "2.1.337".
+    version: Option<String>,
     cwd: Option<String>,
     transcript_path: Option<String>,
     model: Model,
@@ -93,7 +95,7 @@ pub fn statusline() {
     let _ = out.flush();
     // After printing, so a busy models.json lock never delays the line.
     if let Some(dir) = pulse_dir {
-        let _ = learn(&input, &dir);
+        let _ = check(&input, &dir);
     }
 }
 
@@ -115,6 +117,7 @@ fn record(input: &[u8], dir: &Path) -> io::Result<Session> {
         }
         if p.context_window.used_percentage.is_some() {
             s.ctx_pct = p.context_window.used_percentage;
+            s.ctx_source = Some(models::Source::Statusline);
         }
         let limits = Limits {
             five_h: p
@@ -136,18 +139,29 @@ fn record(input: &[u8], dir: &Path) -> io::Result<Session> {
     saved.ok_or_else(|| io::ErrorKind::Other.into())
 }
 
-/// Feeds Claude's own context % into the per-model calibration, so the
-/// desktop app can estimate it later from transcript tokens.
-fn learn(input: &[u8], pulse_dir: &Path) -> io::Result<()> {
+/// Checks Pulse's window resolution, the one the desktop app relies on,
+/// against Claude's own %. Only from v2.1.336, when the statusLine started
+/// counting against the auto-compact window.
+fn check(input: &[u8], pulse_dir: &Path) -> io::Result<()> {
     let p: Payload = serde_json::from_slice(input)?;
     let cw = &p.context_window;
-    if let (Some(_), Some(model), Some(tokens), Some(pct)) = (
+    let modern = p
+        .version
+        .as_deref()
+        .and_then(models::parse_version)
+        .is_some_and(|v| v >= models::STATUSLINE_AUTO_SINCE);
+    if let (true, Some(_), Some(model), Some(tokens), Some(pct), Some(paths)) = (
+        modern,
         &p.prompt_id,
         &p.model.id,
         cw.total_input_tokens,
         cw.used_percentage,
+        models::Paths::system(),
     ) {
-        models::observe(pulse_dir, model, tokens, pct)?;
+        let env = |k: &str| std::env::var(k).ok();
+        let cwd = p.cwd.as_deref().map(Path::new);
+        let facts = models::gather(&paths, &env, cwd, model, "cc", p.version.as_deref());
+        models::self_check(pulse_dir, model, p.version.as_deref(), &facts, tokens, pct)?;
     }
     Ok(())
 }
@@ -263,6 +277,7 @@ mod tests {
         assert_eq!(s.status, state::Status::Running);
         assert_eq!(s.model.as_deref(), Some("Opus 5.5"));
         assert_eq!(s.ctx_pct, Some(13.0));
+        assert_eq!(s.ctx_source, Some(state::models::Source::Statusline));
         assert!(s.cost_usd.unwrap() > 0.3);
         let limits = s.limits.as_ref().unwrap();
         assert_eq!(limits.five_h.as_ref().unwrap().pct, 5.0);
@@ -272,24 +287,6 @@ mod tests {
         let s = record(&fixture("statusline-start"), &dir).unwrap();
         assert_eq!(s.ctx_pct, Some(13.0));
         assert_eq!(Session::load(&dir, AGENT, id).unwrap(), s);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn learns_context_divisor_but_not_from_exit_render() {
-        let dir = temp_dir("learn");
-        learn(&fixture("statusline-start"), &dir).unwrap(); // null %: nothing to learn
-        assert!(!dir.join("models.json").exists());
-        let mut exit: serde_json::Value = serde_json::from_slice(&fixture("statusline")).unwrap();
-        exit["prompt_id"] = serde_json::Value::Null;
-        learn(exit.to_string().as_bytes(), &dir).unwrap();
-        assert!(!dir.join("models.json").exists());
-        learn(&fixture("statusline"), &dir).unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join("models.json")).unwrap()).unwrap();
-        let d_lo = saved["claude-opus-5-5"]["d_lo"].as_f64().unwrap();
-        let d_hi = saved["claude-opus-5-5"]["d_hi"].as_f64().unwrap();
-        assert!(d_lo < 400_000.0 && 400_000.0 < d_hi); // 52,210 tokens at 13%
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

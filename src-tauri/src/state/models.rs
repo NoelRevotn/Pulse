@@ -1,226 +1,677 @@
-//! Learns, per model, the divisor behind Claude Code's context %:
-//! `used_percentage = round(100 × tokens / D)`, with one fixed D per model
-//! (Opus 5.5 with a 1M window uses D = 400k, so the window size is not D).
+//! Context % where no statusLine runs (the desktop app), as Claude Code itself
+//! computes it: `round(100 × tokens / window)`, where the window is the
+//! session's auto-compact window (v2.1.336+, like `/context`).
 //!
-//! The statusLine feeds every real observation in; each one narrows D to an
-//! interval. Hooks then estimate the % from transcript tokens where no
-//! statusLine runs (the desktop app), but only once the model's own track
-//! record proves the estimate right. Otherwise the UI shows the token count.
-//! Stored in `~/.pulse/models.json`.
+//! Claude Code resolves that window from env, settings and a server-tuned
+//! `auto` value, and can raise it to the model's full window for a single
+//! conversation (e.g. a resume past 400K). Pulse reads the same files, read-only,
+//! and says how sure it is ([`Source`]). When `auto` could still be either the
+//! tuned window or the full one, Pulse needs evidence of which one this surface
+//! uses; without it, no % is given (only tokens). Evidence and the statusLine
+//! self-check live in `~/.pulse/models.json`.
 
 use super::{Lock, write_atomic};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const FILE: &str = "models.json";
-/// Predictions, made while the % was already pinned to 1 point, needed before one is shown.
-const MIN_PREDICTED: u32 = 20;
-/// Recent observations remembered, so a statusLine repainting the same values
-/// (idle, or several sessions side by side) is not counted again.
-const RECENT: usize = 8;
+/// Claude Code ignores auto-compact windows below this.
+const MIN_WINDOW: u64 = 100_000;
+/// Versions before this run every session at the model's full window.
+const AUTO_WINDOW_SINCE: (u32, u32, u32) = (2, 1, 334);
+/// An `auto` session this far past the tuned window cannot be a turn that
+/// overshot before compacting: it runs at a raised (full) window.
+const RAISED_MARGIN: f64 = 1.25;
+/// From this version the statusLine % counts against the auto-compact window.
+pub const STATUSLINE_AUTO_SINCE: (u32, u32, u32) = (2, 1, 336);
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+/// How a context % was obtained.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// Claude's own `used_percentage` (terminal).
+    Statusline,
+    /// Fixed by configuration or version: exact.
+    Rule,
+    /// `auto`, with evidence of which window this surface uses.
+    Evidence,
+}
+
+/// Which window an `auto` session uses on a surface.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Regime {
+    /// The server-tuned auto window (400K on current 1M models).
+    Auto,
+    /// The model's full window.
+    Full,
+}
+
+/// Everything the window depends on, as read by [`gather`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Facts {
+    /// The model's full context window (model catalog).
+    pub full: Option<u64>,
+    /// A window fixed by env or settings.
+    pub configured: Option<u64>,
+    pub compact_disabled: bool,
+    /// Claude Code before v2.1.334: always the full window.
+    pub legacy: bool,
+    /// The cached server-tuned `auto` window for this model.
+    pub auto: Option<u64>,
+    /// Hash of Claude Code's one-time "auto now 400K" prompt state.
+    pub notice: u64,
+}
+
+/// Claude Code's formula (`Mws`): rounded, clamped to 0–100.
+fn pct(tokens: u64, window: u64) -> f64 {
+    (100.0 * tokens as f64 / window as f64)
+        .round()
+        .clamp(0.0, 100.0)
+}
+
+/// The context % for `tokens`, or `None` when it cannot be known for sure.
+pub fn resolve(f: &Facts, tokens: u64, regime: Option<Regime>) -> Option<(f64, Source)> {
+    let full = f.full?;
+    if f.compact_disabled || f.legacy {
+        return Some((pct(tokens, full), Source::Rule));
+    }
+    if let Some(window) = f.configured {
+        let window = window.min(full);
+        // Past it, Claude Code raised the window to an unknown size.
+        return (tokens <= window).then(|| (pct(tokens, window), Source::Rule));
+    }
+    let auto = f.auto?.min(full);
+    let far_past = tokens as f64 > auto as f64 * RAISED_MARGIN;
+    let window = match regime {
+        _ if auto == full || far_past => full,
+        Some(Regime::Full) => full,
+        Some(Regime::Auto) if tokens <= auto => auto,
+        // Just past the tuned window: about to compact, or raised. Unknown.
+        _ => return None,
+    };
+    Some((pct(tokens, window), Source::Evidence))
+}
+
+/// Parses a window as Claude Code accepts it: a token count, or `500k`/`1m`.
+fn parse_window(v: &Value) -> Option<u64> {
+    let finite = |x: f64| (x.is_finite() && x >= 0.0).then_some(x);
+    let n = match v {
+        Value::Number(n) => finite(n.as_f64()?)? as u64,
+        Value::String(s) => {
+            let s = s.trim().to_ascii_lowercase();
+            let (num, mult) = match s.strip_suffix('k') {
+                Some(n) => (n, 1_000.0),
+                None => match s.strip_suffix('m') {
+                    Some(n) => (n, 1_000_000.0),
+                    None => (s.as_str(), 1.0),
+                },
+            };
+            (finite(num.trim().parse::<f64>().ok()?)? * mult) as u64
+        }
+        _ => return None,
+    };
+    (n >= MIN_WINDOW).then_some(n)
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// "2.1.337" → (2, 1, 337).
+pub fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = v.split('.').map(|p| p.parse().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+#[cfg(windows)]
+const MANAGED: &str = r"C:\Program Files\ClaudeCode\managed-settings.json";
+#[cfg(target_os = "macos")]
+const MANAGED: &str = "/Library/Application Support/ClaudeCode/managed-settings.json";
+#[cfg(not(any(windows, target_os = "macos")))]
+const MANAGED: &str = "/etc/claude-code/managed-settings.json";
+
+/// Where Pulse finds Claude Code's files. A struct so tests can point it elsewhere.
+pub struct Paths {
+    /// `~/.claude`, or `CLAUDE_CONFIG_DIR`: settings.json and cache/.
+    pub claude_dir: PathBuf,
+    /// `~/.claude.json`, or `.claude.json` inside `CLAUDE_CONFIG_DIR`.
+    pub claude_json: PathBuf,
+    pub managed: PathBuf,
+}
+
+impl Paths {
+    pub fn system() -> Option<Self> {
+        let (claude_dir, claude_json) = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+            Some(dir) => (PathBuf::from(&dir), PathBuf::from(dir).join(".claude.json")),
+            None => {
+                let home = std::env::home_dir()?;
+                (home.join(".claude"), home.join(".claude.json"))
+            }
+        };
+        Some(Self {
+            claude_dir,
+            claude_json,
+            managed: PathBuf::from(MANAGED),
+        })
+    }
+}
+
+/// Reads, never writes, the inputs of Claude Code's window resolution for
+/// `model` on `surface` ("cc" terminal, "ccd" desktop). Only the window keys
+/// are taken from each file.
+pub fn gather(
+    paths: &Paths,
+    env: &dyn Fn(&str) -> Option<String>,
+    cwd: Option<&Path>,
+    model: &str,
+    surface: &str,
+    version: Option<&str>,
+) -> Facts {
+    // Settings files, highest precedence first.
+    let managed = read_json(&paths.managed);
+    let mut files = vec![managed.clone()];
+    if let Some(cwd) = cwd {
+        files.push(read_json(&cwd.join(".claude/settings.local.json")));
+        files.push(read_json(&cwd.join(".claude/settings.json")));
+    }
+    files.push(read_json(&paths.claude_dir.join("settings.json")));
+    let files: Vec<Value> = files.into_iter().flatten().collect();
+    let per_model = |s: &Value| {
+        s.get("modelSettings")?
+            .get(model)?
+            .get("autoCompactWindow")
+            .cloned()
+    };
+    let top = |s: &Value| s.get("autoCompactWindow").cloned();
+    // Managed wins with either key; elsewhere a per-model window beats a top-level one.
+    let setting = managed
+        .as_ref()
+        .and_then(|m| per_model(m).or_else(|| top(m)))
+        .or_else(|| files.iter().find_map(per_model))
+        .or_else(|| files.iter().find_map(top));
+    let configured = env("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+        .and_then(|v| parse_window(&Value::String(v)))
+        .or_else(|| setting.as_ref().and_then(parse_window)); // "auto" parses to None
+
+    let claude_json = read_json(&paths.claude_json).unwrap_or_default();
+    let truthy = |k: &str| env(k).is_some_and(|v| !matches!(v.as_str(), "" | "0" | "false"));
+    let enabled = files
+        .iter()
+        .find_map(|s| s.get("autoCompactEnabled")?.as_bool())
+        .or_else(|| claude_json.get("autoCompactEnabled")?.as_bool())
+        .unwrap_or(true);
+    let compact_disabled = !enabled || truthy("DISABLE_COMPACT") || truthy("DISABLE_AUTO_COMPACT");
+
+    let auto = ["cachedGrowthBookFeatures", "cachedFeatureFlags"]
+        .iter()
+        .find_map(|k| {
+            claude_json
+                .get(k)?
+                .get("tengu_glimmering_blanket")?
+                .get("windows")?
+                .get(model)?
+                .as_u64()
+        });
+    let notice = ["lowerAutoWindowAskedOf", "lowerAutoWindowToldTo"]
+        .iter()
+        .map(|k| claude_json.get(k).map(Value::to_string).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("|");
+
+    Facts {
+        full: catalog_window(&paths.claude_dir, model, surface),
+        configured,
+        compact_disabled,
+        legacy: version
+            .and_then(parse_version)
+            .is_some_and(|v| v < AUTO_WINDOW_SINCE),
+        auto,
+        notice: fnv1a(notice.as_bytes()),
+    }
+}
+
+/// The model's full window from Claude Code's model catalog for `surface`,
+/// newest cache file first.
+fn catalog_window(claude_dir: &Path, model: &str, surface: &str) -> Option<u64> {
+    let dir = claude_dir.join("cache/model-catalog");
+    let suffix = format!("-{surface}.json");
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    files.iter().find_map(|(_, path)| {
+        read_json(path)?
+            .pointer("/catalog/config/models")?
+            .as_array()?
+            .iter()
+            .find(|m| m.get("id").and_then(Value::as_str) == Some(model))?
+            .pointer("/runtime/max_input_tokens")?
+            .as_u64()
+    })
+}
+
+/// A hash that stays the same across Rust versions, unlike `DefaultHasher`.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The catalog surface of a transcript's `entrypoint`.
+pub fn surface(entrypoint: Option<&str>) -> &'static str {
+    if entrypoint == Some("claude-desktop") {
+        "ccd"
+    } else {
+        "cc"
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Evidence {
+    pub regime: Regime,
+    /// Evidence only holds for the Claude Code version and prompt state it was seen with.
+    pub version: Option<String>,
+    pub notice: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
-pub struct Calibration {
-    /// D lies in `[d_lo, d_hi]`.
-    pub d_lo: f64,
-    pub d_hi: f64,
-    /// Predict-before-see record, counting only predictions precise to 1 point.
-    pub predicted: u32,
-    pub exact: u32,
-    pub within1: u32,
-    /// Times an observation contradicted the interval and learning restarted
-    /// (e.g. Claude Code changed D in an update).
-    pub resets: u32,
-    /// Latest (tokens, %) seen, newest last.
-    pub recent: Vec<(u64, f64)>,
+pub struct Check {
+    /// Counts restart with each Claude Code version: one disagreement must
+    /// not switch the tier off for good once Claude Code changes again.
+    pub version: Option<String>,
+    pub checked: u32,
+    pub mismatches: u32,
+    /// Last (tokens, %) checked, so idle repaints are not counted again.
+    pub last: Option<(u64, f64)>,
 }
 
-/// The D values consistent with Claude showing `pct` for `tokens`.
-fn bounds(tokens: f64, pct: f64) -> (f64, f64) {
-    (100.0 * tokens / (pct + 0.5), 100.0 * tokens / (pct - 0.5))
+/// `~/.pulse/models.json`. Files from older versions do not parse and start over.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Store {
+    /// Keyed "surface|model".
+    pub evidence: BTreeMap<String, Evidence>,
+    /// statusLine self-check per model.
+    pub checks: BTreeMap<String, Check>,
 }
 
-impl Calibration {
-    fn new(tokens: f64, pct: f64, resets: u32) -> Self {
-        let (d_lo, d_hi) = bounds(tokens, pct);
-        Self {
-            d_lo,
-            d_hi,
-            resets,
-            ..Self::default()
-        }
-    }
-
-    /// The % this calibration predicts, if the interval pins it to 1 point.
-    fn predict(&self, tokens: f64) -> Option<f64> {
-        let spread = 100.0 * tokens / self.d_lo - 100.0 * tokens / self.d_hi;
-        (spread <= 1.0 + 1e-9).then(|| (100.0 * tokens / ((self.d_lo + self.d_hi) / 2.0)).round())
-    }
-
-    fn observe(&mut self, tokens: f64, pct: f64) {
-        if let Some(guess) = self.predict(tokens) {
-            let err = (guess - pct).abs();
-            self.predicted += 1;
-            self.exact += u32::from(err == 0.0);
-            self.within1 += u32::from(err <= 1.0);
-        }
-        let (lo, hi) = bounds(tokens, pct);
-        let (lo, hi) = (self.d_lo.max(lo), self.d_hi.min(hi));
-        if lo > hi {
-            // A fixed D cannot explain this: start over, and earn trust again.
-            *self = Self::new(tokens, pct, self.resets + 1);
-        } else {
-            (self.d_lo, self.d_hi) = (lo, hi);
-        }
-    }
-
-    /// The context % for `tokens`, or `None` unless the record proves it:
-    /// precise to 1 point, enough predictions, ≥95% exact and none off by more than 1.
-    pub fn estimate(&self, tokens: u64) -> Option<f64> {
-        let trusted = self.predicted >= MIN_PREDICTED
-            && self.within1 == self.predicted
-            && f64::from(self.exact) >= 0.95 * f64::from(self.predicted);
-        if trusted {
-            self.predict(tokens as f64)
-        } else {
-            None
-        }
-    }
-}
-
-type Models = BTreeMap<String, Calibration>;
-
-/// A missing or unreadable file means nothing learned yet.
-fn load(pulse_dir: &Path) -> Models {
-    fs::read(pulse_dir.join(FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+pub fn load(pulse_dir: &Path) -> Store {
+    read_json(&pulse_dir.join(FILE))
+        .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
 }
 
-/// Adds one statusLine observation of `model_id`. Under 1% says too little about D.
-pub fn observe(pulse_dir: &Path, model_id: &str, tokens: u64, pct: f64) -> io::Result<()> {
-    let seen = |models: &Models| {
-        models
-            .get(model_id)
-            .is_some_and(|c| c.recent.contains(&(tokens, pct)))
-    };
-    // Most renders repeat a known value: return before taking the lock or writing.
-    if tokens == 0 || !(1.0..=100.0).contains(&pct) || seen(&load(pulse_dir)) {
-        return Ok(());
-    }
+/// Changes the store under its lock; writes only if `change` returns true.
+fn update(pulse_dir: &Path, change: impl FnOnce(&mut Store) -> bool) -> io::Result<()> {
     fs::create_dir_all(pulse_dir)?;
     let path = pulse_dir.join(FILE);
-    // Sessions run their statusLines in parallel: the lock keeps every observation.
     let _lock = Lock::acquire(path.with_extension("lock"))?;
-    let mut models = load(pulse_dir);
-    if seen(&models) {
-        return Ok(());
+    let mut store = load(pulse_dir);
+    if change(&mut store) {
+        write_atomic(&path, &serde_json::to_vec_pretty(&store)?)?;
     }
-    let t = tokens as f64;
-    let c = models
-        .entry(model_id.to_string())
-        .and_modify(|c| c.observe(t, pct))
-        .or_insert_with(|| Calibration::new(t, pct, 0));
-    c.recent.push((tokens, pct));
-    let excess = c.recent.len().saturating_sub(RECENT);
-    c.recent.drain(..excess);
-    write_atomic(&path, &serde_json::to_vec_pretty(&models)?)
+    Ok(())
 }
 
-/// The estimated context % of `model_id` at `tokens`, when trusted.
-pub fn estimate(pulse_dir: &Path, model_id: &str, tokens: u64) -> Option<f64> {
-    load(pulse_dir).get(model_id)?.estimate(tokens)
+impl Store {
+    /// The regime known for `surface|model`, if seen with this version and prompt state.
+    pub fn regime(
+        &self,
+        surface: &str,
+        model: &str,
+        version: Option<&str>,
+        f: &Facts,
+    ) -> Option<Regime> {
+        let e = self.evidence.get(&format!("{surface}|{model}"))?;
+        (e.version.as_deref() == version && e.notice == f.notice).then_some(e.regime)
+    }
+
+    /// The `auto` tier stays off for a model while the self-check on this
+    /// Claude Code version has disagreed with Claude. Checks from another
+    /// version (terminal vs desktop can differ) do not block it.
+    pub fn trusted(&self, model: &str, version: Option<&str>) -> bool {
+        self.checks
+            .get(model)
+            .is_none_or(|c| c.version.as_deref() != version || c.mismatches == 0)
+    }
+}
+
+/// What a session's tokens prove about its surface's regime, if anything.
+/// A resumed conversation can run raised, so it proves nothing.
+pub fn evidence(f: &Facts, tokens: u64, resumed: bool, auto_compacting: bool) -> Option<Regime> {
+    if resumed || f.configured.is_some() || f.compact_disabled || f.legacy {
+        return None;
+    }
+    let (auto, full) = (f.auto?, f.full?);
+    if auto >= full {
+        return None;
+    }
+    if tokens as f64 > auto as f64 * RAISED_MARGIN {
+        Some(Regime::Full) // with the tuned window it would have compacted long before
+    } else if auto_compacting {
+        Some(Regime::Auto) // compacting below the tuned window
+    } else {
+        None
+    }
+}
+
+/// Stores `regime` as the evidence for `surface|model`, if it is new.
+pub fn record_evidence(
+    pulse_dir: &Path,
+    surface: &str,
+    model: &str,
+    version: Option<&str>,
+    f: &Facts,
+    regime: Regime,
+) -> io::Result<()> {
+    let e = Evidence {
+        regime,
+        version: version.map(String::from),
+        notice: f.notice,
+    };
+    let key = format!("{surface}|{model}");
+    if load(pulse_dir).evidence.get(&key) == Some(&e) {
+        return Ok(()); // most hooks: nothing new, no lock, no write
+    }
+    update(pulse_dir, |s| s.evidence.insert(key, e.clone()) != Some(e))
+}
+
+/// The statusLine self-check: can Pulse's resolution explain Claude's own `pct`?
+/// A mismatch means Claude Code changed its rules, and turns the `auto` tier off.
+pub fn self_check(
+    pulse_dir: &Path,
+    model: &str,
+    version: Option<&str>,
+    f: &Facts,
+    tokens: u64,
+    pct_claude: f64,
+) -> io::Result<()> {
+    if tokens == 0 {
+        return Ok(());
+    }
+    let candidates = match (resolve(f, tokens, None), f.full) {
+        (Some((p, Source::Rule)), _) => vec![p],
+        (_, Some(full)) if f.configured.is_none() && !f.compact_disabled && !f.legacy => {
+            let mut c = vec![pct(tokens, full)];
+            c.extend(f.auto.map(|a| pct(tokens, a.min(full))));
+            c
+        }
+        _ => return Ok(()), // nothing to check against (e.g. raised past a configured window)
+    };
+    let ok = candidates.contains(&pct_claude);
+    let seen = |s: &Store| s.checks.get(model).and_then(|c| c.last) == Some((tokens, pct_claude));
+    if seen(&load(pulse_dir)) {
+        return Ok(());
+    }
+    update(pulse_dir, |s| {
+        if seen(s) {
+            return false;
+        }
+        let c = s.checks.entry(model.to_string()).or_default();
+        if c.version.as_deref() != version {
+            *c = Check {
+                version: version.map(String::from),
+                ..Check::default()
+            };
+        }
+        c.checked += 1;
+        c.mismatches += u32::from(!ok);
+        c.last = Some((tokens, pct_claude));
+        true
+    })
+}
+
+/// Writes JSON, creating folders.
+#[cfg(test)]
+pub(crate) fn test_write(path: &Path, json: Value) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, json.to_string()).unwrap();
+}
+
+/// A home in `dir` with Claude Code's model catalog (Opus 5.5, 1M) and cached
+/// auto windows (400K), and no personal data.
+#[cfg(test)]
+pub(crate) fn fake_home(dir: &Path) -> Paths {
+    let model = "claude-opus-5-5";
+    let catalog = serde_json::json!({"catalog": {"config": {"models": [
+        {"id": model, "runtime": {"max_input_tokens": 1_000_000}}]}}});
+    for surface in ["cc", "ccd"] {
+        let file = format!(".claude/cache/model-catalog/org-x-{surface}.json");
+        test_write(&dir.join(file), catalog.clone());
+    }
+    test_write(
+        &dir.join(".claude.json"),
+        serde_json::json!({"cachedGrowthBookFeatures": {"tengu_glimmering_blanket": {"windows": {model: 400_000}}}}),
+    );
+    Paths {
+        claude_dir: dir.join(".claude"),
+        claude_json: dir.join(".claude.json"),
+        managed: dir.join("managed-settings.json"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Real Opus 5.5 statusLine observations (tokens, %), from the calibration lab.
-    const OPUS: [(u64, f64); 16] = [
-        (267273, 67.0),
-        (269058, 67.0),
-        (271993, 68.0),
-        (275576, 69.0),
-        (277035, 69.0),
-        (278258, 70.0),
-        (281453, 70.0),
-        (285063, 71.0),
-        (288417, 72.0),
-        (289338, 72.0),
-        (292611, 73.0),
-        (52202, 13.0),
-        (53421, 13.0),
-        (54587, 14.0),
-        (58171, 15.0),
-        (59425, 15.0),
-    ];
+    const M: &str = "claude-opus-5-5";
 
-    fn learn(obs: impl IntoIterator<Item = (u64, f64)>) -> Calibration {
-        let mut obs = obs.into_iter();
-        let (t, p) = obs.next().unwrap();
-        let mut c = Calibration::new(t as f64, p, 0);
-        obs.for_each(|(t, p)| c.observe(t as f64, p));
-        c
-    }
-
-    #[test]
-    fn real_observations_pin_d_to_400k() {
-        let c = learn(OPUS);
-        assert!(c.d_lo <= 400_000.0 && 400_000.0 <= c.d_hi, "{c:?}");
-        assert!(c.d_hi - c.d_lo < 2_000.0, "{c:?}");
-        assert_eq!(c.resets, 0);
-        assert_eq!(c.within1, c.predicted);
-        // Not enough predictions yet: no % is shown.
-        assert_eq!(c.estimate(292_611), None);
-    }
-
-    #[test]
-    fn trusted_after_enough_correct_predictions() {
-        let more = (40_000..300_000)
-            .step_by(7_919)
-            .map(|t| (t, (100.0 * t as f64 / 400_000.0).round()));
-        let c = learn(OPUS.into_iter().chain(more));
-        assert!(c.predicted >= MIN_PREDICTED, "{c:?}");
-        assert_eq!(c.estimate(292_611), Some(73.0));
-        assert_eq!(c.estimate(52_202), Some(13.0));
-    }
-
-    #[test]
-    fn contradiction_restarts_learning() {
-        let mut c = learn(OPUS);
-        // The same tokens shown against the full 1M window cannot share D.
-        c.observe(292_611.0, 29.0);
-        assert_eq!(c.resets, 1);
-        assert_eq!(c.predicted, 0);
-        assert!(c.d_lo > 900_000.0);
-        assert_eq!(c.estimate(292_611), None);
-    }
-
-    #[test]
-    fn file_round_trip_per_model() {
-        let dir = std::env::temp_dir().join(format!("pulse-models-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        assert_eq!(estimate(&dir, "m", 1000), None);
-        observe(&dir, "m", 0, 5.0).unwrap(); // ignored
-        observe(&dir, "m", 1000, 0.0).unwrap(); // ignored
-        observe(&dir, "m", 1000, 101.0).unwrap(); // ignored
-        assert!(!dir.join(FILE).exists());
-        for (t, p) in OPUS {
-            observe(&dir, "claude-opus-5-5", t, p).unwrap();
-            observe(&dir, "claude-opus-5-5", t, p).unwrap(); // idle repaint: not counted
+    fn auto_facts() -> Facts {
+        Facts {
+            full: Some(1_000_000),
+            auto: Some(400_000),
+            ..Facts::default()
         }
-        let models = load(&dir);
-        assert_eq!(models.len(), 1);
-        let (saved, expected) = (&models["claude-opus-5-5"], learn(OPUS));
-        assert_eq!(saved.predicted, expected.predicted);
-        assert!((saved.d_lo - expected.d_lo).abs() < 1e-6); // JSON may drop the last digit
-        assert!((saved.d_hi - expected.d_hi).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rules_are_exact() {
+        let off = Facts {
+            compact_disabled: true,
+            ..auto_facts()
+        };
+        assert_eq!(resolve(&off, 103_700, None), Some((10.0, Source::Rule)));
+        let legacy = Facts {
+            legacy: true,
+            ..auto_facts()
+        };
+        assert_eq!(resolve(&legacy, 103_700, None), Some((10.0, Source::Rule)));
+        let set = Facts {
+            configured: Some(500_000),
+            ..auto_facts()
+        };
+        assert_eq!(resolve(&set, 250_000, None), Some((50.0, Source::Rule)));
+        // Raised past the configured window: size unknown.
+        assert_eq!(resolve(&set, 600_000, None), None);
+        // Above the model's window it is capped, as Claude Code does.
+        let big = Facts {
+            configured: Some(2_000_000),
+            ..auto_facts()
+        };
+        assert_eq!(resolve(&big, 500_000, None), Some((50.0, Source::Rule)));
+    }
+
+    #[test]
+    fn auto_needs_evidence_unless_past_the_tuned_window() {
+        let f = auto_facts();
+        // Real numbers: terminal /context 168.3K / 400K = 42%, desktop 103.7K / 1M = 10%.
+        assert_eq!(resolve(&f, 103_700, None), None);
+        assert_eq!(
+            resolve(&f, 168_300, Some(Regime::Auto)),
+            Some((42.0, Source::Evidence))
+        );
+        assert_eq!(
+            resolve(&f, 103_700, Some(Regime::Full)),
+            Some((10.0, Source::Evidence))
+        );
+        assert_eq!(resolve(&f, 792_890, None), Some((79.0, Source::Evidence)));
+        // One turn that overshot 400K before compacting is not a raised window.
+        assert_eq!(resolve(&f, 430_000, None), None);
+        assert_eq!(resolve(&f, 430_000, Some(Regime::Auto)), None);
+        assert_eq!(
+            resolve(&f, 430_000, Some(Regime::Full)),
+            Some((43.0, Source::Evidence))
+        );
+        // Unknown model, or no cached auto window: nothing.
+        assert_eq!(resolve(&Facts::default(), 1000, Some(Regime::Auto)), None);
+        let no_auto = Facts {
+            auto: None,
+            ..auto_facts()
+        };
+        assert_eq!(resolve(&no_auto, 1000, Some(Regime::Auto)), None);
+        // A model whose tuned window is its full window needs no evidence.
+        let small = Facts {
+            full: Some(200_000),
+            auto: Some(400_000),
+            ..Facts::default()
+        };
+        assert_eq!(
+            resolve(&small, 100_000, None),
+            Some((50.0, Source::Evidence))
+        );
+    }
+
+    #[test]
+    fn evidence_rules() {
+        let f = auto_facts();
+        assert_eq!(evidence(&f, 792_890, false, false), Some(Regime::Full));
+        assert_eq!(evidence(&f, 792_890, true, false), None); // resumed proves nothing
+        assert_eq!(evidence(&f, 367_867, false, true), Some(Regime::Auto));
+        assert_eq!(evidence(&f, 200_000, false, false), None);
+        assert_eq!(evidence(&f, 430_000, false, false), None); // overshoot, not proof
+        let set = Facts {
+            configured: Some(500_000),
+            ..auto_facts()
+        };
+        assert_eq!(evidence(&set, 792_890, false, false), None);
+    }
+
+    #[test]
+    fn parses_windows_like_claude_code() {
+        assert_eq!(parse_window(&Value::from(200_000)), Some(200_000));
+        assert_eq!(parse_window(&Value::from("500k")), Some(500_000));
+        assert_eq!(parse_window(&Value::from("1M")), Some(1_000_000));
+        assert_eq!(parse_window(&Value::from("auto")), None);
+        assert_eq!(parse_window(&Value::from(50_000)), None);
+        assert_eq!(parse_window(&Value::from(500_000.0)), Some(500_000));
+        assert_eq!(parse_window(&Value::from("inf")), None);
+        assert_eq!(parse_window(&Value::from("nan")), None);
+        assert_eq!(parse_window(&Value::from("-500k")), None);
+        assert_eq!(parse_version("2.1.333"), Some((2, 1, 333)));
+        assert!(parse_version("2.1.333").unwrap() < AUTO_WINDOW_SINCE);
+        assert_eq!(parse_version("garbage"), None);
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pulse-models-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn gather_reads_claude_code_files_with_precedence() {
+        let dir = temp("gather");
+        let paths = fake_home(&dir);
+        let none = |_: &str| None;
+        let f = gather(&paths, &none, None, M, "ccd", Some("2.1.337"));
+        assert_eq!(
+            (f.full, f.auto, f.configured, f.legacy, f.compact_disabled),
+            (Some(1_000_000), Some(400_000), None, false, false)
+        );
+        assert!(gather(&paths, &none, None, M, "ccd", Some("2.1.330")).legacy);
+        assert_eq!(
+            gather(&paths, &none, None, "unknown", "ccd", None).full,
+            None
+        );
+
+        // User top-level < project per-model < managed < env.
+        test_write(
+            &dir.join(".claude/settings.json"),
+            serde_json::json!({"autoCompactWindow": 200_000}),
+        );
+        assert_eq!(
+            gather(&paths, &none, None, M, "cc", None).configured,
+            Some(200_000)
+        );
+        let project = dir.join("project");
+        test_write(
+            &project.join(".claude/settings.json"),
+            serde_json::json!({"modelSettings": {M: {"autoCompactWindow": "500k"}}}),
+        );
+        let in_project = |env: &dyn Fn(&str) -> Option<String>| {
+            gather(&paths, env, Some(&project), M, "cc", None).configured
+        };
+        assert_eq!(in_project(&none), Some(500_000));
+        test_write(
+            &paths.managed,
+            serde_json::json!({"autoCompactWindow": 300_000}),
+        );
+        assert_eq!(in_project(&none), Some(300_000));
+        let env = |k: &str| (k == "CLAUDE_CODE_AUTO_COMPACT_WINDOW").then(|| "600k".to_string());
+        assert_eq!(in_project(&env), Some(600_000));
+
+        // Auto-compaction off, in settings or by env.
+        test_write(
+            &dir.join(".claude/settings.json"),
+            serde_json::json!({"autoCompactEnabled": false}),
+        );
+        assert!(gather(&paths, &none, None, M, "cc", None).compact_disabled);
+        fs::remove_file(dir.join(".claude/settings.json")).unwrap();
+        let off = |k: &str| (k == "DISABLE_COMPACT").then(|| "1".to_string());
+        assert!(gather(&paths, &off, None, M, "cc", None).compact_disabled);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn evidence_expires_with_version_or_prompt_state() {
+        let dir = temp("evidence");
+        let f = auto_facts();
+        record_evidence(&dir, "ccd", M, Some("2.1.335"), &f, Regime::Full).unwrap();
+        let store = load(&dir);
+        assert_eq!(
+            store.regime("ccd", M, Some("2.1.335"), &f),
+            Some(Regime::Full)
+        );
+        assert_eq!(store.regime("ccd", M, Some("2.1.336"), &f), None);
+        assert_eq!(store.regime("cc", M, Some("2.1.335"), &f), None);
+        let answered = Facts {
+            notice: 7,
+            ..auto_facts()
+        };
+        assert_eq!(store.regime("ccd", M, Some("2.1.335"), &answered), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn self_check_counts_disagreements_once() {
+        let dir = temp("check");
+        let f = auto_facts();
+        let v = Some("2.1.337");
+        self_check(&dir, M, v, &f, 168_300, 42.0).unwrap(); // 400K: explained
+        self_check(&dir, M, v, &f, 168_300, 42.0).unwrap(); // idle repaint
+        self_check(&dir, M, v, &f, 103_700, 10.0).unwrap(); // 1M: explained
+        assert!(load(&dir).trusted(M, v));
+        assert_eq!(load(&dir).checks[M].checked, 2);
+        self_check(&dir, M, v, &f, 100_000, 33.0).unwrap(); // a window Pulse cannot explain
+        assert!(!load(&dir).trusted(M, v));
+        // Another version is not blocked, and its checks start over.
+        assert!(load(&dir).trusted(M, Some("2.1.338")));
+        self_check(&dir, M, Some("2.1.338"), &f, 168_300, 42.0).unwrap();
+        assert!(load(&dir).trusted(M, Some("2.1.338")));
+        assert_eq!(load(&dir).checks[M].checked, 1);
+        // Older models.json formats are ignored, not fatal.
+        fs::write(dir.join(FILE), r#"{"claude-opus-5-5":{"d_lo":1.0}}"#).unwrap();
+        assert_eq!(load(&dir), Store::default());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

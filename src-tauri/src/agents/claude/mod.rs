@@ -26,6 +26,10 @@ struct Payload {
     tool_name: Option<String>,
     tool_input: Option<Value>,
     notification_type: Option<String>,
+    /// SessionStart: "startup", "resume"...
+    source: Option<String>,
+    /// PreCompact: "auto" or "manual".
+    trigger: Option<String>,
 }
 
 /// `pulse hook claude <Event>`: reads the payload from stdin and updates the
@@ -37,7 +41,15 @@ pub fn hook(event_name: &str) {
         return;
     }
     if let (Some(dir), Some(pulse_dir)) = (state::sessions_dir(), state::pulse_dir()) {
-        let _ = handle(event_name, &input, &dir, &pulse_dir, state::now_ms());
+        let paths = models::Paths::system();
+        let _ = handle(
+            event_name,
+            &input,
+            &dir,
+            &pulse_dir,
+            paths.as_ref(),
+            state::now_ms(),
+        );
     }
 }
 
@@ -46,6 +58,7 @@ fn handle(
     input: &str,
     dir: &Path,
     pulse_dir: &Path,
+    paths: Option<&models::Paths>,
     now_ms: u64,
 ) -> io::Result<()> {
     let p: Payload = serde_json::from_str(input)?;
@@ -59,10 +72,22 @@ fn handle(
         .map(Path::new)
         .and_then(transcript::latest);
     let model_id = latest.as_ref().and_then(|l| l.model_id.clone()).or(p.model);
-    let ctx_pct = latest.as_ref().zip(model_id.as_deref()).map(|(l, m)| {
-        let t = &l.tokens;
-        models::estimate(pulse_dir, m, t.input + t.cache_read + t.cache_write)
-    });
+    let started_resumed = p.source.as_deref() == Some("resume");
+    let prior = Session::load(dir, AGENT, &p.session_id).ok();
+    // Only the statusLine sets `model`: with it, Claude's own % is kept.
+    let has_statusline = prior.as_ref().is_some_and(|s| s.model.is_some());
+    let ctx = match (&latest, model_id.as_deref(), paths, has_statusline) {
+        (Some(l), Some(model), Some(paths), false) => context(
+            pulse_dir,
+            paths,
+            p.cwd.as_deref(),
+            l,
+            model,
+            started_resumed || prior.as_ref().is_some_and(|s| s.resumed),
+            event_name == "PreCompact" && p.trigger.as_deref() == Some("auto"),
+        ),
+        _ => None,
+    };
     state::update(dir, AGENT, &p.session_id, now_ms, |s| {
         set_location(s, p.cwd, p.transcript_path);
         if model_id.is_some() {
@@ -71,14 +96,46 @@ fn handle(
         if let Some(latest) = latest {
             s.tokens = Some(latest.tokens);
         }
-        // Only the statusLine sets `model`: with it, Claude's own % is kept.
-        // Without it (desktop app), new tokens make an old % stale, so an
-        // untrusted estimate clears it rather than leaving a wrong number.
-        if let (None, Some(pct)) = (&s.model, ctx_pct) {
-            s.ctx_pct = pct;
+        if started_resumed {
+            s.resumed = true;
+        }
+        // Without a statusLine (desktop app) new tokens make an old % stale,
+        // so an unknown % clears it rather than leaving a wrong number.
+        if s.model.is_none() {
+            (s.ctx_pct, s.ctx_source) = ctx.unzip();
         }
         s.apply(event, now_ms);
     })
+}
+
+/// The context % of a session without a statusLine, resolved the way Claude
+/// Code resolves its auto-compact window (see `state::models`). Also records
+/// what this session proves about its surface's window.
+fn context(
+    pulse_dir: &Path,
+    paths: &models::Paths,
+    cwd: Option<&str>,
+    latest: &transcript::Latest,
+    model: &str,
+    resumed: bool,
+    auto_compacting: bool,
+) -> Option<(f64, models::Source)> {
+    let env = |k: &str| std::env::var(k).ok();
+    let surface = models::surface(latest.entrypoint.as_deref());
+    let version = latest.version.as_deref();
+    let facts = models::gather(paths, &env, cwd.map(Path::new), model, surface, version);
+    let t = &latest.tokens;
+    let tokens = t
+        .input
+        .saturating_add(t.cache_read)
+        .saturating_add(t.cache_write);
+    if let Some(regime) = models::evidence(&facts, tokens, resumed, auto_compacting) {
+        let _ = models::record_evidence(pulse_dir, surface, model, version, &facts, regime);
+    }
+    let store = models::load(pulse_dir);
+    let regime = store.regime(surface, model, version, &facts);
+    let (pct, source) = models::resolve(&facts, tokens, regime)?;
+    (source != models::Source::Evidence || store.trusted(model, version)).then_some((pct, source))
 }
 
 /// Fields both hooks and the statusLine report.
@@ -164,7 +221,7 @@ mod tests {
             ("SessionEnd", "session-end", Status::Idle),
         ];
         for (i, (event, file, expected)) in steps.into_iter().enumerate() {
-            handle(event, &fixture(file), &dir, &dir, i as u64).unwrap();
+            handle(event, &fixture(file), &dir, &dir, None, i as u64).unwrap();
             let s = Session::load(&dir, AGENT, ID).unwrap();
             assert_eq!(s.status, expected, "{event}");
         }
@@ -182,45 +239,102 @@ mod tests {
     #[test]
     fn hooks_read_tokens_from_the_transcript() {
         let dir = temp_dir("transcript");
+        const V: Option<&str> = Some("2.1.337"); // the fixture transcript's version
         let transcript =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/transcript.jsonl");
         let payload = serde_json::json!({"session_id": "s1", "transcript_path": transcript});
-        handle("Stop", &payload.to_string(), &dir, &dir, 1).unwrap();
+        handle("Stop", &payload.to_string(), &dir, &dir, None, 1).unwrap();
         let s = Session::load(&dir, AGENT, "s1").unwrap();
         assert_eq!(s.model_id.as_deref(), Some("claude-opus-5-5"));
         let t = s.tokens.unwrap();
         assert_eq!(t.input + t.cache_read + t.cache_write, 52210);
-        // Nothing learned about the model yet: no context % is made up.
+        // No Claude Code files (catalog, cached windows): no context % is made up.
         assert_eq!(s.ctx_pct, None);
-        // Once the statusLine has proven D = 400k, hooks estimate it.
-        for t in (40_000..300_000).step_by(3_001) {
-            let pct = (100.0 * t as f64 / 400_000.0).round();
-            models::observe(&dir, "claude-opus-5-5", t, pct).unwrap();
-        }
-        handle("Stop", &payload.to_string(), &dir, &dir, 2).unwrap();
+        // With them, an auto session needs evidence of its surface's window.
+        let home = dir.join("home");
+        let paths = models::fake_home(&home);
+        handle("Stop", &payload.to_string(), &dir, &dir, Some(&paths), 2).unwrap();
+        assert_eq!(Session::load(&dir, AGENT, "s1").unwrap().ctx_pct, None);
+        // A session past 400K without compacting proves this surface runs at 1M...
+        let facts = models::gather(&paths, &|_| None, None, "claude-opus-5-5", "cc", V);
+        let regime = models::evidence(&facts, 792_890, false, false).unwrap();
+        models::record_evidence(&dir, "cc", "claude-opus-5-5", V, &facts, regime).unwrap();
+        handle("Stop", &payload.to_string(), &dir, &dir, Some(&paths), 3).unwrap();
         let s = Session::load(&dir, AGENT, "s1").unwrap();
-        assert_eq!(s.ctx_pct, Some(13.0));
+        assert_eq!(s.ctx_pct, Some(5.0)); // 52,210 / 1M
+        assert_eq!(s.ctx_source, Some(models::Source::Evidence));
+        // ...and an auto compaction below 400K proves the tuned window.
+        let regime = models::evidence(&facts, 367_867, false, true).unwrap();
+        models::record_evidence(&dir, "cc", "claude-opus-5-5", V, &facts, regime).unwrap();
+        handle("Stop", &payload.to_string(), &dir, &dir, Some(&paths), 4).unwrap();
+        assert_eq!(
+            Session::load(&dir, AGENT, "s1").unwrap().ctx_pct,
+            Some(13.0)
+        ); // / 400K
+        // A PreCompact hook with trigger "auto" records that evidence by itself.
+        std::fs::remove_file(dir.join("models.json")).unwrap();
+        let mut compact = payload.clone();
+        compact["trigger"] = "auto".into();
+        handle(
+            "PreCompact",
+            &compact.to_string(),
+            &dir,
+            &dir,
+            Some(&paths),
+            5,
+        )
+        .unwrap();
+        assert_eq!(
+            models::load(&dir).regime("cc", "claude-opus-5-5", V, &facts),
+            Some(models::Regime::Auto)
+        );
         // In the terminal the statusLine's own % is never overwritten.
         state::update(&dir, AGENT, "s1", 3, |s| {
             s.model = Some("Opus 5.5".into());
             s.ctx_pct = Some(14.0);
         })
         .unwrap();
-        handle("Stop", &payload.to_string(), &dir, &dir, 4).unwrap();
+        handle("Stop", &payload.to_string(), &dir, &dir, None, 4).unwrap();
         let s = Session::load(&dir, AGENT, "s1").unwrap();
         assert_eq!(s.ctx_pct, Some(14.0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
+    fn resumed_sessions_are_marked() {
+        let dir = temp_dir("resume");
+        let start = r#"{"session_id":"s1","source":"resume"}"#;
+        handle("SessionStart", start, &dir, &dir, None, 1).unwrap();
+        handle("Stop", r#"{"session_id":"s1"}"#, &dir, &dir, None, 2).unwrap();
+        assert!(Session::load(&dir, AGENT, "s1").unwrap().resumed);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn ignored_events_and_bad_input_write_nothing() {
         let dir = temp_dir("ignored");
-        handle("SubagentStop", &fixture("subagent-stop"), &dir, &dir, 0).unwrap();
+        handle(
+            "SubagentStop",
+            &fixture("subagent-stop"),
+            &dir,
+            &dir,
+            None,
+            0,
+        )
+        .unwrap();
         let idle = r#"{"session_id":"s1","notification_type":"idle_prompt"}"#;
-        handle("Notification", idle, &dir, &dir, 0).unwrap();
-        handle("SomeFutureEvent", r#"{"session_id":"s1"}"#, &dir, &dir, 0).unwrap();
-        assert!(handle("Stop", "not json", &dir, &dir, 0).is_err());
-        assert!(handle("Stop", r#"{"session_id":"../x"}"#, &dir, &dir, 0).is_err());
+        handle("Notification", idle, &dir, &dir, None, 0).unwrap();
+        handle(
+            "SomeFutureEvent",
+            r#"{"session_id":"s1"}"#,
+            &dir,
+            &dir,
+            None,
+            0,
+        )
+        .unwrap();
+        assert!(handle("Stop", "not json", &dir, &dir, None, 0).is_err());
+        assert!(handle("Stop", r#"{"session_id":"../x"}"#, &dir, &dir, None, 0).is_err());
         assert!(!dir.exists());
     }
 
@@ -229,7 +343,7 @@ mod tests {
         let dir = temp_dir("corrupt");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("claude-s1.json"), "{ broken").unwrap();
-        handle("Stop", r#"{"session_id":"s1"}"#, &dir, &dir, 7).unwrap();
+        handle("Stop", r#"{"session_id":"s1"}"#, &dir, &dir, None, 7).unwrap();
         assert_eq!(
             Session::load(&dir, AGENT, "s1").unwrap().status,
             Status::Done

@@ -49,6 +49,23 @@ fn every_hook_is_silent_and_exits_zero() {
             (event.to_string(), vec!["hook", "claude", event], payload)
         })
         .collect();
+    // Payloads that reach the context-% resolver: resume, auto compaction.
+    let transcript = fixtures.join("transcript.jsonl");
+    for (event, extra) in [
+        ("SessionStart", serde_json::json!({"source": "resume"})),
+        ("PreCompact", serde_json::json!({"trigger": "auto"})),
+    ] {
+        let mut payload = serde_json::json!({"session_id": "s1", "transcript_path": transcript});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        runs.push((
+            event.into(),
+            vec!["hook", "claude", event],
+            payload.to_string(),
+        ));
+    }
     // Bad input must be just as quiet.
     runs.push((
         "bad json".into(),

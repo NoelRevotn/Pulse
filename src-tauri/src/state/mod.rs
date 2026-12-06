@@ -109,6 +109,10 @@ pub struct Session {
     /// API id ("claude-opus-5-5"), from hooks or the transcript.
     pub model_id: Option<String>,
     pub ctx_pct: Option<f64>,
+    /// How `ctx_pct` was obtained; the UI can mark estimates.
+    pub ctx_source: Option<models::Source>,
+    /// Started by resuming a conversation, which can run at a raised window.
+    pub resumed: bool,
     pub tokens: Option<Tokens>,
     pub cost_usd: Option<f64>,
     pub limits: Option<Limits>,
@@ -133,6 +137,8 @@ impl Default for Session {
             model: None,
             model_id: None,
             ctx_pct: None,
+            ctx_source: None,
+            resumed: false,
             tokens: None,
             cost_usd: None,
             limits: None,

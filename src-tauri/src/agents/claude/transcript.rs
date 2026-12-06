@@ -15,6 +15,10 @@ const TAIL_SIZES: [u64; 3] = [64 * 1024, 512 * 1024, 4 * 1024 * 1024];
 pub struct Latest {
     pub model_id: Option<String>,
     pub tokens: Tokens,
+    /// Claude Code version that wrote the reply, e.g. "2.1.337".
+    pub version: Option<String>,
+    /// "cli", "claude-desktop", "sdk-cli"...
+    pub entrypoint: Option<String>,
 }
 
 /// Only these fields are read; message content (prompts, replies) is skipped.
@@ -24,6 +28,8 @@ struct Entry {
     kind: String,
     #[serde(rename = "isSidechain", default)]
     is_sidechain: bool,
+    version: Option<String>,
+    entrypoint: Option<String>,
     message: Option<Message>,
 }
 
@@ -90,6 +96,8 @@ fn parse(line: &[u8]) -> Option<Latest> {
             cache_read: u.cache_read_input_tokens,
             cache_write: u.cache_creation_input_tokens,
         },
+        version: entry.version,
+        entrypoint: entry.entrypoint,
     })
 }
 
@@ -106,6 +114,8 @@ mod tests {
     fn latest_main_reply_matches_statusline() {
         let l = latest(&fixture()).unwrap();
         assert_eq!(l.model_id.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(l.version.as_deref(), Some("2.1.337"));
+        assert_eq!(l.entrypoint.as_deref(), Some("cli"));
         assert_eq!(
             l.tokens,
             Tokens {
