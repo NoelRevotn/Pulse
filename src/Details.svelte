@@ -54,7 +54,12 @@
   }
   async function copyId() {
     if (!selected) return
-    await navigator.clipboard.writeText(selected.session_id)
+    try {
+      await navigator.clipboard.writeText(selected.session_id)
+    } catch (e) {
+      error = `Could not copy: ${e}`
+      return
+    }
     copied = true
     setTimeout(() => (copied = false), 1500)
   }
@@ -97,7 +102,7 @@
           class:inactive={s.inactive}
           style:--h={hue(s.session_id)}
           onclick={() => (picked = s.session_id)}
-          aria-current={s === selected}
+          aria-current={s === selected ? 'true' : undefined}
         >
           <span class="l1"><span class="id" aria-hidden="true"></span>{name(s)}</span>
           {#if s.branch}<span class="l2 branch mono">{s.branch}</span>{/if}

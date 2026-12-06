@@ -53,15 +53,25 @@ pub fn reveal(session_id: String, what: String) -> Result<(), String> {
         _ => return Err("unknown target".into()),
     };
     let path = path.ok_or("not known for this session")?;
-    if !Path::new(&path).exists() {
-        return Err("not found".into());
-    }
+    checked(&path, !select)?;
     let mut child = file_manager(&path, select)
         .spawn()
         .map_err(|e| e.to_string())?;
     // Reaped in the background, so no zombie is left on unix.
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// The path must be a local folder (for the folder) or file (for the
+/// transcript): never something to launch, and never a network path,
+/// which Windows would reach out to before anything opens.
+fn checked(path: &str, folder: bool) -> Result<(), String> {
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err("network paths are not opened".into());
+    }
+    let p = Path::new(path);
+    let ok = if folder { p.is_dir() } else { p.is_file() };
+    ok.then_some(()).ok_or_else(|| "not found".into())
 }
 
 #[cfg(windows)]
@@ -99,4 +109,28 @@ fn file_manager(path: &str, select: bool) -> Command {
     let mut c = Command::new("xdg-open");
     c.arg(dir);
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_local_folder_or_file_of_the_right_kind() {
+        let dir = std::env::temp_dir().join(format!("pulse-reveal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.jsonl");
+        std::fs::write(&file, "").unwrap();
+        let (d, f) = (dir.to_str().unwrap(), file.to_str().unwrap());
+        assert!(checked(d, true).is_ok());
+        assert!(checked(f, false).is_ok());
+        assert!(
+            checked(f, true).is_err(),
+            "a file is never opened as the folder"
+        );
+        assert!(checked(d, false).is_err());
+        assert!(checked(r"\\host\share", true).is_err());
+        assert!(checked("//host/share", true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
