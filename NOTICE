@@ -2,3 +2,9 @@ Pulse
 Copyright 2026 Noel Echeverría
 
 The Pulse name and logo are not licensed under the Apache License 2.0.
+
+This product bundles the following fonts, licensed under the SIL Open Font
+License 1.1 (full texts in public/licenses/, shipped inside the app):
+- Inter. Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+- JetBrains Mono. Copyright 2020 The JetBrains Mono Project Authors
+  (https://github.com/JetBrains/JetBrainsMono)

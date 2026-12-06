@@ -3,6 +3,8 @@
   import { listen } from '@tauri-apps/api/event'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { onMount } from 'svelte'
+  // Wheel steps at most this often: a trackpad sends dozens of events per gesture.
+  const WHEEL_EVERY_MS = 200
 
   type Status = 'ready' | 'thinking' | 'running' | 'waiting' | 'compacting' | 'done' | 'idle'
   // The fields the pill shows; see `Session` in src-tauri/src/state/mod.rs.
@@ -40,6 +42,10 @@
   const top = $derived(sessions.find((s) => s.session_id === pinned) ?? sessions[0])
   const index = $derived(sessions.indexOf(top))
   const isPinned = $derived(pinned != null && top?.session_id === pinned)
+  // Forget a pick once its session has ended, so a later resume is not picked silently.
+  $effect(() => {
+    if (pinned && !sessions.some((s) => s.session_id === pinned)) pinned = null
+  })
   // Shown while the user looks at another session, so nothing urgent is hidden.
   const waitingElsewhere = $derived(
     sessions.filter((s) => s.status === 'waiting' && s !== top).length,
@@ -76,12 +82,21 @@
     pinned = sessions[(index + by + n) % n].session_id
   }
 
+  let lastWheel = 0
+  function wheel(e: WheelEvent) {
+    if (e.deltaY === 0 || e.timeStamp - lastWheel < WHEEL_EVERY_MS) return
+    lastWheel = e.timeStamp
+    step(e.deltaY > 0 ? 1 : -1)
+  }
+
   // A drag starts once the mouse moves a little, so clicks still reach the pill.
   let press: { x: number; y: number } | null = null
   function down(e: MouseEvent) {
     press = e.button === 0 ? { x: e.screenX, y: e.screenY } : null
   }
   function move(e: MouseEvent) {
+    // Released outside the pill: no button held any more, so no drag.
+    if (e.buttons !== 1) press = null
     if (press && Math.hypot(e.screenX - press.x, e.screenY - press.y) > 3) {
       press = null
       getCurrentWindow().startDragging()
@@ -114,7 +129,7 @@
   onmousedown={down}
   onmousemove={move}
   onmouseup={() => (press = null)}
-  onwheel={(e) => step(e.deltaY > 0 ? 1 : -1)}
+  onwheel={wheel}
   ondblclick={() => (pinned = null)}
 >
   {#if top}
@@ -141,9 +156,12 @@
         class="more mono"
         class:alert={waitingElsewhere > 0}
         onmousedown={(e) => e.stopPropagation()}
+        ondblclick={(e) => e.stopPropagation()}
         onclick={() => step(1)}
         title="Show the next session · double-click the pill to follow the most urgent one again"
-        aria-label="{sessions.length} open sessions; show the next one"
+        aria-label="{isPinned ? `Session ${index + 1} of ${sessions.length}` : `${sessions.length} open sessions`}{waitingElsewhere
+          ? `, ${waitingElsewhere} waiting for you`
+          : ''}; show the next one"
       >
         {isPinned ? `${index + 1}/${sessions.length}` : `+${sessions.length - 1}`}{#if waitingElsewhere > 0}<span class="waiting-count">· {waitingElsewhere} waiting</span>{/if}
       </button>
