@@ -93,8 +93,11 @@ fn record(input: &[u8], dir: &Path) -> io::Result<Session> {
     let mut saved = None;
     state::update(dir, AGENT, &p.session_id, state::now_ms(), |s| {
         set_location(s, p.cwd, p.transcript_path);
-        if let Some(model) = p.model.display_name.or(p.model.id) {
-            s.model = Some(model);
+        if p.model.display_name.is_some() {
+            s.model = p.model.display_name;
+        }
+        if p.model.id.is_some() {
+            s.model_id = p.model.id;
         }
         if p.cost.total_cost_usd.is_some() {
             s.cost_usd = p.cost.total_cost_usd;
@@ -200,7 +203,7 @@ fn git_bash() -> Option<std::path::PathBuf> {
 /// `pulse · Opus 5.5 · ctx 13% · 5h 5%`.
 fn minimal_line(s: &Session) -> String {
     let mut parts = vec!["pulse".to_string()];
-    parts.extend(s.model.clone());
+    parts.extend(s.model.clone().or_else(|| s.model_id.clone()));
     parts.extend(s.ctx_pct.map(|p| format!("ctx {p:.0}%")));
     let five_h = s.limits.as_ref().and_then(|l| l.five_h.as_ref());
     parts.extend(five_h.map(|l| format!("5h {:.0}%", l.pct)));

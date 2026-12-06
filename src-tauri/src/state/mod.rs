@@ -102,7 +102,10 @@ pub struct Session {
     pub started_at: u64,
     /// Unix milliseconds; also tells how long the session has been in `status`.
     pub updated_at: u64,
+    /// Display name when known ("Opus 5.5"), from the statusLine.
     pub model: Option<String>,
+    /// API id ("claude-opus-5-5"), from hooks or the transcript.
+    pub model_id: Option<String>,
     pub ctx_pct: Option<f64>,
     pub tokens: Option<Tokens>,
     pub cost_usd: Option<f64>,
@@ -126,6 +129,7 @@ impl Default for Session {
             started_at: 0,
             updated_at: 0,
             model: None,
+            model_id: None,
             ctx_pct: None,
             tokens: None,
             cost_usd: None,
@@ -190,6 +194,47 @@ impl Session {
     pub fn load(dir: &Path, agent: &str, session_id: &str) -> io::Result<Self> {
         let bytes = fs::read(session_path(dir, agent, session_id)?)?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+/// How the cost slot is shown. Chosen in settings (#16).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CostMode {
+    /// Usage limits: what a subscription actually spends. Falls back to USD without limits.
+    #[default]
+    LimitPct,
+    Usd,
+    Hidden,
+}
+
+/// The cost text for the bar, or `None` when there is nothing to show.
+pub fn cost_label(s: &Session, mode: CostMode) -> Option<String> {
+    let limits = s.limits.as_ref();
+    match mode {
+        CostMode::Hidden => None,
+        CostMode::LimitPct if limits.is_some() => {
+            let parts: Vec<String> = [("5h", &limits?.five_h), ("7d", &limits?.seven_d)]
+                .into_iter()
+                .filter_map(|(name, l)| Some(format!("{name} {:.0}%", l.as_ref()?.pct)))
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        }
+        CostMode::LimitPct | CostMode::Usd => {
+            let usd = s.cost_usd?;
+            let amount = if usd > 0.0 && usd < 0.01 {
+                "<$0.01".to_string()
+            } else {
+                format!("${usd:.2}")
+            };
+            // Limits are only reported to subscriptions, where the USD figure is
+            // what the same usage would cost on the API, not what was paid.
+            Some(if limits.is_some() {
+                format!("{amount} API equiv.")
+            } else {
+                amount
+            })
+        }
     }
 }
 
@@ -422,6 +467,41 @@ mod tests {
         }
         assert!(is_safe_id("00000000-0000-4000-8000-000000000001"));
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn cost_label_modes() {
+        let mut s = Session::new("claude", "s1", 0);
+        assert_eq!(cost_label(&s, CostMode::LimitPct), None);
+        s.cost_usd = Some(0.004);
+        assert_eq!(cost_label(&s, CostMode::Usd).as_deref(), Some("<$0.01"));
+        // API user (no limits): LimitPct falls back to plain USD.
+        s.cost_usd = Some(0.31);
+        assert_eq!(cost_label(&s, CostMode::LimitPct).as_deref(), Some("$0.31"));
+        // Subscription: limits first; USD is labelled as an API equivalent.
+        s.limits = Some(Limits {
+            five_h: Some(Limit {
+                pct: 31.0,
+                resets_at: None,
+            }),
+            seven_d: Some(Limit {
+                pct: 12.4,
+                resets_at: None,
+            }),
+        });
+        assert_eq!(
+            cost_label(&s, CostMode::LimitPct).as_deref(),
+            Some("5h 31% · 7d 12%")
+        );
+        assert_eq!(
+            cost_label(&s, CostMode::Usd).as_deref(),
+            Some("$0.31 API equiv.")
+        );
+        assert_eq!(cost_label(&s, CostMode::Hidden), None);
+        assert_eq!(
+            serde_json::to_string(&CostMode::LimitPct).unwrap(),
+            "\"limit_pct\""
+        );
     }
 
     #[test]
