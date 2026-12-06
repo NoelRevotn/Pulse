@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Version of the session file format. Bump it on incompatible changes.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -192,6 +193,69 @@ impl Session {
     }
 }
 
+/// Loads a session (or starts a new one), lets `change` modify it and saves
+/// it, all while holding a lock file. Hooks and the statusLine run as separate
+/// processes; without the lock one could overwrite the other's change.
+pub fn update(
+    dir: &Path,
+    agent: &str,
+    session_id: &str,
+    now_ms: u64,
+    change: impl FnOnce(&mut Session),
+) -> io::Result<()> {
+    let path = session_path(dir, agent, session_id)?; // rejects unsafe ids first
+    fs::create_dir_all(dir)?;
+    let _lock = Lock::acquire(path.with_extension("lock"))?;
+    // A missing or unreadable file starts over rather than staying stuck.
+    let mut s = Session::load(dir, agent, session_id)
+        .unwrap_or_else(|_| Session::new(agent, session_id, now_ms));
+    change(&mut s);
+    s.save(dir)
+}
+
+/// A lock file that exists while held and is removed on drop.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn acquire(path: PathBuf) -> io::Result<Self> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Self(path)),
+                // Windows reports a lock that is still being deleted as PermissionDenied.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    // A writer that crashed leaves its lock behind: break it after 2 s.
+                    let stale = fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(2));
+                    if stale {
+                        let _ = fs::remove_file(&path);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// Current time in Unix milliseconds.
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -199,9 +263,14 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// `~/.pulse`: everything Pulse stores or reads lives here.
+pub fn pulse_dir() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join(".pulse"))
+}
+
 /// `~/.pulse/sessions`.
 pub fn sessions_dir() -> Option<PathBuf> {
-    Some(std::env::home_dir()?.join(".pulse").join("sessions"))
+    Some(pulse_dir()?.join("sessions"))
 }
 
 /// Ids come from agent payloads and become file names, so only a safe
@@ -353,5 +422,34 @@ mod tests {
         }
         assert!(is_safe_id("00000000-0000-4000-8000-000000000001"));
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn concurrent_updates_are_not_lost() {
+        let dir = temp_dir("concurrent");
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        update(&dir, "claude", "s1", 0, |s| {
+                            *s.cost_usd.get_or_insert(0.0) += 1.0;
+                        })
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let s = Session::load(&dir, "claude", "s1").unwrap();
+        assert_eq!(s.cost_usd, Some(80.0));
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["claude-s1.json"]); // no lock or temp file left
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

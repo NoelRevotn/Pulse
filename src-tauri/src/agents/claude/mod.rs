@@ -1,8 +1,11 @@
 //! Claude Code adapter: hooks, statusLine, transcript and settings.
-//! Hooks are implemented here (#6); statusLine and transcript come in #7 and #8.
+//! Hooks live here (#6), the statusLine in `statusline.rs` (#7); the transcript comes in #8.
 //! Payload fields are documented in `docs/payloads.md`.
 
-use crate::state::{Event, Session};
+mod statusline;
+pub use statusline::statusline;
+
+use crate::state::{self, Event, Session};
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::{self, Read};
@@ -42,28 +45,27 @@ fn handle(event_name: &str, input: &str, dir: &Path, now_ms: u64) -> io::Result<
     let Some(event) = to_event(event_name, &p) else {
         return Ok(());
     };
-    // shortcut: read-modify-write without a lock; concurrent hooks of one session can drop an update. Upgrade if #19 shows flicker.
-    let mut s = match Session::load(dir, AGENT, &p.session_id) {
-        Ok(s) => s,
-        // Unsafe ids must not fall through to a new session file.
-        Err(e) if e.kind() == io::ErrorKind::InvalidInput => return Err(e),
-        // Missing or unreadable file: start over rather than stay stuck.
-        Err(_) => Session::new(AGENT, &p.session_id, now_ms),
-    };
-    if let Some(cwd) = p.cwd {
+    state::update(dir, AGENT, &p.session_id, now_ms, |s| {
+        set_location(s, p.cwd, p.transcript_path);
+        // The statusLine's display name ("Opus 5.5") wins over the hook's id once known.
+        if s.model.is_none() {
+            s.model = p.model;
+        }
+        s.apply(event, now_ms);
+    })
+}
+
+/// Fields both hooks and the statusLine report.
+fn set_location(s: &mut Session, cwd: Option<String>, transcript_path: Option<String>) {
+    if let Some(cwd) = cwd {
         s.project = Path::new(&cwd)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned());
         s.cwd = Some(cwd);
     }
-    if p.transcript_path.is_some() {
-        s.transcript_path = p.transcript_path;
+    if transcript_path.is_some() {
+        s.transcript_path = transcript_path;
     }
-    if p.model.is_some() {
-        s.model = p.model;
-    }
-    s.apply(event, now_ms);
-    s.save(dir)
 }
 
 /// Claude Code hook name → normalized event. `None` = ignore.

@@ -87,3 +87,31 @@ fn every_hook_is_silent_and_exits_zero() {
     assert!(json.contains(r#""status": "idle""#), "{json}");
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn statusline_prints_minimal_line_or_chains_previous() {
+    let home = std::env::temp_dir().join(format!("pulse-sl-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let payload = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/statusline.json"),
+    )
+    .unwrap();
+    let args = ["statusline", "claude"];
+
+    let out = run_hook(&home, &args, &payload);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "pulse · Opus 5.5 · ctx 13% · 5h 5%"
+    );
+
+    // With a saved statusLine, its output replaces the minimal line.
+    std::fs::write(
+        home.join(".pulse/statusline-previous.json"),
+        r#"{"type":"command","command":"echo mine"}"#,
+    )
+    .unwrap();
+    let out = run_hook(&home, &args, &payload);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "mine");
+    std::fs::remove_dir_all(&home).unwrap();
+}

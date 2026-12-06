@@ -4,11 +4,12 @@
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     // CLI modes return before Tauri starts, so hooks stay fast.
-    if let [_, cmd, agent, event, ..] = args.as_slice()
-        && cmd == "hook"
-    {
-        pulse_lib::agents::hook(agent, event);
-        return;
+    match args.as_slice() {
+        [_, cmd, agent, event, ..] if cmd == "hook" => {
+            return pulse_lib::agents::hook(agent, event);
+        }
+        [_, cmd, agent, ..] if cmd == "statusline" => return pulse_lib::agents::statusline(agent),
+        _ => {}
     }
     pulse_lib::run();
 }
