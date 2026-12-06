@@ -74,8 +74,12 @@
   let alert: Alert | null = $state(null)
   let alertTimer: ReturnType<typeof setTimeout> | undefined
   /** What each session looked like at the last update, to see what changed. */
-  const seen = new Map<string, { status: Status; pcts: (number | null | undefined)[] }>()
+  const seen = new Map<string, { status: Status }>()
   const RANK: Record<AlertKind, number> = { waiting: 0, over: 1, done: 2 }
+  /** Threshold alerts, armed while below 85 %; re-armed only under 80 %, so a
+   *  value wobbling around the line alerts once. Limits are account-wide. */
+  const armed = new Map<string, boolean>()
+  const REARM_BELOW = ALERT_AT - 5
 
   /** Takes a new session list and raises the most important alert in it. */
   function update(list: Session[]) {
@@ -84,9 +88,8 @@
       if (!next || RANK[a.kind] < RANK[next.kind]) next = a
     }
     for (const s of list) {
-      const pcts = [s.ctx_pct, current(s.limits?.five_h)?.pct, current(s.limits?.seven_d)?.pct]
       const before = seen.get(s.session_id)
-      seen.set(s.session_id, { status: s.status, pcts })
+      seen.set(s.session_id, { status: s.status })
       if (s.inactive) continue
       const where = s.project ?? s.cwd?.split(/[\\/]/).filter(Boolean).pop()
       // A wait seen at launch counts: it is often what started the bar.
@@ -97,15 +100,30 @@
         raise({
           kind: 'done',
           label: LABELS.done,
-          msg: s.turn_started_at ? `finished in ${elapsed(s.updated_at - s.turn_started_at)}` : (where ?? ''),
+          msg: [list.length > 1 && where, s.turn_started_at && `finished in ${elapsed(s.updated_at - s.turn_started_at)}`]
+            .filter(Boolean)
+            .join(' · '),
         })
-      ;['Context', '5h limit', '7d limit'].forEach((name, i) => {
-        const [was, is] = [before.pcts[i], pcts[i]]
-        if (was != null && is != null && was < ALERT_AT && is >= ALERT_AT)
-          raise({ kind: 'over', label: `${name} ${Math.round(is)}%`, msg: i ? 'is almost used' : 'compacts soon' })
-      })
+      const levels: [string, string, number | null | undefined][] = [
+        [`ctx:${s.session_id}`, 'Context', s.ctx_pct],
+        ['5h', '5h limit', current(s.limits?.five_h)?.pct],
+        ['7d', '7d limit', current(s.limits?.seven_d)?.pct],
+      ]
+      for (const [key, name, pct] of levels) {
+        if (pct == null) continue
+        // First seen already high: no alert (it did not just cross).
+        if (!armed.has(key)) armed.set(key, pct < ALERT_AT)
+        else if (armed.get(key) && pct >= ALERT_AT) {
+          armed.set(key, false)
+          raise({ kind: 'over', label: `${name} ${Math.round(pct)}%`, msg: key.startsWith('ctx') ? 'compacts soon' : 'is almost used' })
+        } else if (pct < REARM_BELOW) armed.set(key, true)
+      }
     }
-    for (const id of seen.keys()) if (!list.some((s) => s.session_id === id)) seen.delete(id)
+    for (const id of seen.keys())
+      if (!list.some((s) => s.session_id === id)) {
+        seen.delete(id)
+        armed.delete(`ctx:${id}`)
+      }
     sessions = list
     if (next) {
       clearTimeout(alertTimer)
@@ -139,6 +157,8 @@
   function chime(kind: AlertKind) {
     if (ALERT_SOUND === 'off') return
     audio ??= new AudioContext()
+    // Suspended (after sleep or a device change): notes would play silently.
+    if (audio.state === 'suspended') audio.resume()
     const t0 = audio.currentTime + 0.03
     for (const [hz, at, dur, gain] of SOUNDS[ALERT_SOUND][kind]) {
       const o = audio.createOscillator()
@@ -315,10 +335,16 @@
       // Two frames: the pill is laid out and the window has painted once.
       // Even if the snapshot failed, so the pill never stays invisible.
       .finally(() => requestAnimationFrame(() => requestAnimationFrame(() => (entered = true))))
-    const unlistenClose = listen('closing', () => (leaving = true))
+    const unlistenClose = listen('closing', () => {
+      leaving = true
+      alert = null
+    })
     // Hidden (button, shortcut, fullscreen app) and shown again: same exit
     // and entrance as closing and opening.
-    const unlistenHide = listen('hiding', () => (leaving = true))
+    const unlistenHide = listen('hiding', () => {
+      leaving = true
+      alert = null
+    })
     const unlistenShow = listen('showing', () => {
       leaving = false
       entered = false
@@ -391,8 +417,10 @@
               : 'No active sessions'}</span>
     </span>
     {#if alert}
-      {#key alert.id}<span class="msg">{alert.msg}</span>{/key}
-    {:else if top}
+      {#key alert.id}<span class="msg" role="status">{alert.msg}</span>{/key}
+    {/if}
+    {#if top}
+      {#if !alert}
       {#if !top.inactive && WORKING.includes(top.status) && since}
         <span class="muted mono">{elapsed(now - since)}</span>
       {/if}
@@ -413,6 +441,7 @@
       {#if five != null}
         <span class="div" aria-hidden="true"></span>
         <span class="muted mono">5h {Math.round(five)}%</span>
+      {/if}
       {/if}
       {#if sessions.length > 1}
         <button
@@ -1142,7 +1171,7 @@
     .pill.leaving > :not(.seed) {
       animation: content-out 0.6s linear both;
     }
-    .pill.entered.alerting {
+    .pill.entered.alerting:not(.leaving) {
       animation:
         pop 0.9s linear both,
         beat 1.1s cubic-bezier(0.3, 0.7, 0.4, 1) 2;
