@@ -33,8 +33,17 @@
   let sessions: Session[] = $state([])
   let now = $state(Date.now())
   let pill: HTMLElement
+  /** A session the user picked; null follows the one that most needs them. */
+  let pinned: string | null = $state(null)
 
-  const top = $derived(sessions[0])
+  // A picked session that has ended falls back to automatic.
+  const top = $derived(sessions.find((s) => s.session_id === pinned) ?? sessions[0])
+  const index = $derived(sessions.indexOf(top))
+  const isPinned = $derived(pinned != null && top?.session_id === pinned)
+  // Shown while the user looks at another session, so nothing urgent is hidden.
+  const waitingElsewhere = $derived(
+    sessions.filter((s) => s.status === 'waiting' && s !== top).length,
+  )
   const label = $derived(
     top?.status === 'running' && top.status_detail
       ? `Running: ${top.status_detail}`
@@ -60,8 +69,23 @@
     return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`
   }
 
-  function drag(e: MouseEvent) {
-    if (e.button === 0) getCurrentWindow().startDragging()
+  /** Shows the next (+1) or previous (-1) session and keeps it. */
+  function step(by: number) {
+    if (sessions.length < 2) return
+    const n = sessions.length
+    pinned = sessions[(index + by + n) % n].session_id
+  }
+
+  // A drag starts once the mouse moves a little, so clicks still reach the pill.
+  let press: { x: number; y: number } | null = null
+  function down(e: MouseEvent) {
+    press = e.button === 0 ? { x: e.screenX, y: e.screenY } : null
+  }
+  function move(e: MouseEvent) {
+    if (press && Math.hypot(e.screenX - press.x, e.screenY - press.y) > 3) {
+      press = null
+      getCurrentWindow().startDragging()
+    }
   }
 
   onMount(() => {
@@ -83,8 +107,16 @@
   })
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions: dragging is mouse-only by nature -->
-<div class="pill" bind:this={pill} onmousedown={drag}>
+<!-- svelte-ignore a11y_no_static_element_interactions: drag, wheel and double click are mouse shortcuts; the button below does the same -->
+<div
+  class="pill"
+  bind:this={pill}
+  onmousedown={down}
+  onmousemove={move}
+  onmouseup={() => (press = null)}
+  onwheel={(e) => step(e.deltaY > 0 ? 1 : -1)}
+  ondblclick={() => (pinned = null)}
+>
   {#if top}
     <span class="dot {top.status}" aria-hidden="true"></span>
     <!-- Only the status is announced; the ticking timer would repeat every second. -->
@@ -105,7 +137,16 @@
       <span class="muted mono">5h {Math.round(five)}%</span>
     {/if}
     {#if sessions.length > 1}
-      <span class="more mono" title="{sessions.length} open sessions">+{sessions.length - 1}</span>
+      <button
+        class="more mono"
+        class:alert={waitingElsewhere > 0}
+        onmousedown={(e) => e.stopPropagation()}
+        onclick={() => step(1)}
+        title="Show the next session · double-click the pill to follow the most urgent one again"
+        aria-label="{sessions.length} open sessions; show the next one"
+      >
+        {isPinned ? `${index + 1}/${sessions.length}` : `+${sessions.length - 1}`}{#if waitingElsewhere > 0}<span class="waiting-count">· {waitingElsewhere} waiting</span>{/if}
+      </button>
     {/if}
   {:else}
     <span class="dot idle" aria-hidden="true"></span>
@@ -184,10 +225,23 @@
 
   .more {
     margin-left: 2px;
-    padding: 1px 6px;
+    padding: 2px 6px;
+    border: 0;
     border-radius: 8px;
     background: var(--border);
     color: var(--text);
+    line-height: 1;
+    cursor: pointer;
+  }
+  .more:hover {
+    background: #34404f;
+  }
+  .waiting-count {
+    margin-left: 4px;
+  }
+  .more.alert {
+    background: #f2b544;
+    color: #10141a;
   }
 
   @media (prefers-reduced-motion: no-preference) {
