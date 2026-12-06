@@ -40,6 +40,8 @@
   let sessions: Session[] = $state([])
   /** The app is about to quit: play the exit animation. */
   let leaving = $state(false)
+  /** First data is in and painted: play the entrance (started earlier, it ran unseen). */
+  let entered = $state(false)
   let now = $state(Date.now())
   let frame: HTMLElement
   /** A session the user picked; null follows the one that most needs them. */
@@ -124,7 +126,12 @@
   onMount(() => {
     // Listen first: a snapshot fetched before that could overwrite a newer event.
     const unlisten = listen<Session[]>('sessions', (e) => (sessions = e.payload))
-    unlisten.then(() => invoke<Session[]>('sessions')).then((s) => (sessions = s))
+    unlisten
+      .then(() => invoke<Session[]>('sessions'))
+      .then((s) => (sessions = s))
+      // Two frames: the pill is laid out and the window has painted once.
+      // Even if the snapshot failed, so the pill never stays invisible.
+      .finally(() => requestAnimationFrame(() => requestAnimationFrame(() => (entered = true))))
     const unlistenClose = listen('closing', () => (leaving = true))
     const tick = setInterval(() => (now = Date.now()), 1000)
     // The window is as big as the pill, so it never covers anything else.
@@ -158,8 +165,14 @@
     class="pill {top && !top.inactive ? top.status : 'idle'}"
     class:working={top && !top.inactive && WORKING.includes(top.status)}
     class:empty={!top}
+    class:entered
     class:leaving
   >
+    <!-- The brand rings alone, before the pill stretches out from them. -->
+    <svg class="seed" viewBox="0 0 64 64" aria-hidden="true">
+      <circle cx="32" cy="32" r="8.5" fill="currentColor" />
+      <circle cx="32" cy="32" r="19" fill="none" stroke="currentColor" stroke-width="5.5" opacity=".6" />
+    </svg>
     <span class="cap">
       <!-- The brand's pulse rings (assets/logo-small.svg), in the status color. -->
       <svg class="ind" viewBox="0 0 64 64" aria-hidden="true">
@@ -240,22 +253,32 @@
     --c: #8494a6; /* the status color */
     display: inline-flex;
     align-items: center;
+    position: relative;
+    isolation: isolate;
     gap: 8px;
     height: 32px;
     padding: 0 14px 0 4px;
     box-sizing: border-box;
+    color: var(--text);
+    font: 500 12.5px/1 Inter, sans-serif;
+    white-space: nowrap;
+  }
+  /* The surface is its own layer, so the entrance can stretch it from a
+     circle while the pill (and so the window) keeps its size. */
+  .pill::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0;
     border: 1px solid var(--border);
     border-radius: 16px;
     background: linear-gradient(180deg, #1b222c, #151a21);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.06),
       0 4px 14px rgba(0, 0, 0, 0.35);
-    color: var(--text);
-    font: 500 12.5px/1 Inter, sans-serif;
-    white-space: nowrap;
     transition: border-color 0.15s;
   }
-  .pill:hover {
+  .pill:hover::before {
     border-color: #34404f;
   }
   .thinking,
@@ -359,22 +382,60 @@
     padding-right: 4px;
   }
 
-  /* Enter and exit, so the bar is noticed when it comes and goes. Reduced
-     motion keeps a plain fade. */
+  /* Enter and exit, so the bar is noticed when it comes and goes ("island
+     + pulse", chosen from pill-animations.html). Reduced motion: a fade. */
+  .seed {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 14px;
+    height: 14px;
+    margin: -7px 0 0 -7px;
+    color: #38c8f0;
+    overflow: visible;
+    opacity: 0;
+    pointer-events: none;
+  }
   .pill {
-    transform-origin: 50% 0;
+    opacity: 0;
+  }
+  .pill.entered {
     animation: fade-in 0.2s ease-out both;
   }
   .pill.leaving {
-    animation: fade-out 0.2s ease-in forwards;
+    animation: fade-out 0.3s ease-in both;
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .pill {
-      animation: pop-in 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+    /* In, 0.9 s: the rings pop up and beat, the surface stretches out, the
+       content appears, then the border flashes cyan and fades. */
+    .pill.entered {
+      animation: pop 0.9s linear both;
     }
+    .pill.entered::before {
+      animation:
+        stretch 0.9s cubic-bezier(0.3, 0.7, 0.2, 1) both,
+        flash 1.4s ease-out 0.75s forwards;
+    }
+    .pill.entered .seed {
+      animation: seed 0.9s linear both;
+    }
+    .pill.entered > :not(.seed) {
+      animation: content-in 0.9s linear both;
+    }
+    /* Out, 0.6 s: the content fades, the surface draws back to the rings,
+       which stay a moment, then shrink away. */
     .pill.leaving {
-      animation: pop-out 0.22s cubic-bezier(0.4, 0, 1, 1) forwards;
+      animation: gone 0.6s linear both;
+    }
+    .pill.leaving::before {
+      animation: shrink 0.6s cubic-bezier(0.45, 0, 0.55, 1) both;
+    }
+    .pill.leaving .seed {
+      animation: seed-out 0.6s linear both;
+    }
+    .pill.leaving > :not(.seed) {
+      animation: content-out 0.6s linear both;
     }
     .working .ring {
       transform-origin: 32px 32px;
@@ -382,24 +443,123 @@
     }
   }
 
-  @keyframes pop-in {
-    from {
+  @keyframes pop {
+    0% {
+      transform: scale(0.4);
       opacity: 0;
-      transform: translateY(-14px) scale(0.9);
+    }
+    16% {
+      transform: scale(1.15);
+      opacity: 1;
+    }
+    26%,
+    100% {
+      transform: none;
+      opacity: 1;
     }
   }
-  @keyframes pop-out {
-    to {
+  @keyframes stretch {
+    0%,
+    42% {
+      left: calc(50% - 16px);
+      right: calc(50% - 16px);
+    }
+    80% {
+      left: -3px;
+      right: -3px;
+    }
+    100% {
+      left: 0;
+      right: 0;
+    }
+  }
+  @keyframes seed {
+    0%,
+    48% {
+      opacity: 1;
+      transform: none;
+    }
+    30% {
+      transform: scale(1.4);
+    }
+    64%,
+    100% {
       opacity: 0;
-      transform: translateY(-10px) scale(0.92);
+      transform: none;
+    }
+  }
+  @keyframes content-in {
+    0%,
+    60% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+  @keyframes flash {
+    0%,
+    15% {
+      border-color: #38c8f0;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.06),
+        0 0 0 1px rgba(56, 200, 240, 0.5),
+        0 0 9px rgba(56, 200, 240, 0.55);
+    }
+  }
+  @keyframes content-out {
+    0% {
+      opacity: 1;
+    }
+    25%,
+    100% {
+      opacity: 0;
+    }
+  }
+  @keyframes shrink {
+    0% {
+      left: 0;
+      right: 0;
+    }
+    60%,
+    100% {
+      left: calc(50% - 16px);
+      right: calc(50% - 16px);
+    }
+  }
+  @keyframes seed-out {
+    0%,
+    45% {
+      opacity: 0;
+    }
+    60%,
+    100% {
+      opacity: 1;
+    }
+  }
+  @keyframes gone {
+    0%,
+    75% {
+      transform: none;
+      opacity: 1;
+    }
+    100% {
+      transform: scale(0.4);
+      opacity: 0;
     }
   }
   @keyframes fade-in {
     from {
       opacity: 0;
     }
+    to {
+      opacity: 1;
+    }
   }
   @keyframes fade-out {
+    from {
+      opacity: 1;
+    }
     to {
       opacity: 0;
     }

@@ -23,8 +23,8 @@ const TOP_GAP: f64 = 4.0; // plus the 4 px frame above the pill: 8 px
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 /// With no active session, the bar closes after this long.
 const CLOSE_AFTER_MS: u64 = 10_000;
-/// Time for the pill's exit animation (`pop-out` in App.svelte) before quitting.
-const LEAVE_ANIMATION: Duration = Duration::from_millis(260);
+/// Time for the pill's exit animation (0.6 s in App.svelte) before quitting.
+const LEAVE_ANIMATION: Duration = Duration::from_millis(650);
 /// Moves before this time (Unix ms) are Pulse's own, not a drag: not saved,
 /// so the pill only sticks to a place the user chose.
 static OWN_MOVE_UNTIL: AtomicU64 = AtomicU64::new(0);
