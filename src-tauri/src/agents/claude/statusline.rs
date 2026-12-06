@@ -25,6 +25,7 @@ struct Payload {
     cwd: Option<String>,
     transcript_path: Option<String>,
     model: Model,
+    effort: Option<super::Effort>,
     cost: Cost,
     context_window: ContextWindow,
     rate_limits: RateLimits,
@@ -111,6 +112,9 @@ fn record(input: &[u8], dir: &Path) -> io::Result<Session> {
         }
         if p.model.id.is_some() {
             s.model_id = p.model.id;
+        }
+        if let Some(level) = p.effort.and_then(|e| e.level) {
+            s.effort = Some(level);
         }
         if p.cost.total_cost_usd.is_some() {
             s.cost_usd = p.cost.total_cost_usd;
@@ -276,6 +280,7 @@ mod tests {
         let s = record(&fixture("statusline"), &dir).unwrap();
         assert_eq!(s.status, state::Status::Running);
         assert_eq!(s.model.as_deref(), Some("Opus 5.5"));
+        assert_eq!(s.effort.as_deref(), Some("medium"));
         assert_eq!(s.ctx_pct, Some(13.0));
         assert_eq!(s.ctx_source, Some(state::models::Source::Statusline));
         assert!(s.cost_usd.unwrap() > 0.3);

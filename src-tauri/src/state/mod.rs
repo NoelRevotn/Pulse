@@ -110,6 +110,8 @@ pub struct Session {
     pub model: Option<String>,
     /// API id ("claude-opus-5-5"), from hooks or the transcript.
     pub model_id: Option<String>,
+    /// Reasoning effort ("low", "medium", "high"...), as the agent reports it.
+    pub effort: Option<String>,
     pub ctx_pct: Option<f64>,
     /// How `ctx_pct` was obtained; the UI can mark estimates.
     pub ctx_source: Option<models::Source>,
@@ -142,6 +144,7 @@ impl Default for Session {
             turn_started_at: None,
             model: None,
             model_id: None,
+            effort: None,
             ctx_pct: None,
             ctx_source: None,
             fresh: false,

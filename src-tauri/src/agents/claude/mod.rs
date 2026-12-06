@@ -30,6 +30,13 @@ struct Payload {
     source: Option<String>,
     /// PreCompact: "auto" or "manual".
     trigger: Option<String>,
+    effort: Option<Effort>,
+}
+
+/// `effort: {"level": "medium"}` in hook and statusLine payloads.
+#[derive(Deserialize)]
+struct Effort {
+    level: Option<String>,
 }
 
 /// `pulse hook claude <Event>`: reads the payload from stdin and updates the
@@ -112,6 +119,9 @@ fn handle(
         set_location(s, p.cwd, p.transcript_path);
         if model_id.is_some() {
             s.model_id = model_id;
+        }
+        if let Some(level) = p.effort.and_then(|e| e.level) {
+            s.effort = Some(level);
         }
         if let (false, Some(latest)) = (new_conversation, latest) {
             s.tokens = Some(latest.tokens);
@@ -266,6 +276,7 @@ mod tests {
         }
         let s = Session::load(&dir, AGENT, ID).unwrap();
         assert_eq!(s.model_id.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(s.effort.as_deref(), Some("medium")); // kept when later events lack it
         assert_eq!(s.project.as_deref(), Some("project"));
         assert_eq!(s.tools[0].name, "Write");
         assert_eq!(s.tools[0].detail.as_deref(), Some("hello.txt"));

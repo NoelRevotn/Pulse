@@ -14,6 +14,7 @@
     turn_started_at: number | null
     model: string | null
     model_id: string | null
+    effort: string | null
     ctx_pct: number | null
     limits: { five_h: { pct: number } | null } | null
   }
@@ -93,7 +94,7 @@
     {/if}
     {#if shortModel(top)}
       <span class="sep" aria-hidden="true">·</span>
-      <span class="muted">{shortModel(top)}</span>
+      <span class="muted">{shortModel(top)}{top.effort ? ` ${top.effort}` : ''}</span>
     {/if}
     {#if top.ctx_pct != null}
       <span class="sep" aria-hidden="true">·</span>
@@ -137,12 +138,12 @@
     border-radius: 14px;
     background: var(--surface);
     color: var(--text);
-    font: 500 12.5px/1 Inter, 'Segoe UI', system-ui, sans-serif;
+    font: 500 12.5px/1 Inter, sans-serif;
     white-space: nowrap;
   }
 
   .mono {
-    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+    font-family: 'JetBrains Mono', monospace;
     font-size: 11.5px;
   }
 
