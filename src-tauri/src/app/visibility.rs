@@ -1,5 +1,5 @@
 //! Whether the pill is on screen: the user can hide it (button or
-//! Ctrl+Alt+P), and it steps aside while a fullscreen app is in front.
+//! Ctrl+Alt+P), and on Windows it steps aside while a fullscreen app is in front.
 //! Hiding is not saved: a new bar starts visible.
 
 use std::sync::Mutex;
@@ -70,7 +70,9 @@ pub fn after_fullscreen_change(user: User) -> User {
 
 /// Updates the state and brings the window in line with it.
 fn update(app: &AppHandle, change: impl FnOnce(&mut State)) {
-    let show = {
+    // The generation is taken under the lock, so it follows the order of the
+    // state changes even when two threads update at once.
+    let (show, generation) = {
         let Ok(mut s) = STATE.lock() else { return };
         change(&mut s);
         let want = wanted(s.user, s.fullscreen);
@@ -78,9 +80,8 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut State)) {
             return;
         }
         s.shown = want;
-        want
+        (want, GENERATION.fetch_add(1, Ordering::SeqCst) + 1)
     };
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -181,8 +182,9 @@ mod fullscreen {
     }
 }
 
-/// macOS keeps the pill out of a fullscreen app's Space by itself: the
-/// window does not have `fullScreenAuxiliary`.
+/// macOS: expected to keep the pill out of a fullscreen app's Space by
+/// itself, since the window is not `fullScreenAuxiliary` (untested; CI only).
+/// There the shortcut cannot show it over a fullscreen app.
 #[cfg(not(windows))]
 mod fullscreen {
     pub fn now() -> bool {

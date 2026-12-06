@@ -239,21 +239,22 @@
             >{/if}
         </button>
       {/if}
-      <!-- Always laid out, only faint until hovered: the pill keeps its width. -->
-      <button
-        class="hide"
-        onmousedown={(e) => e.stopPropagation()}
-        ondblclick={(e) => e.stopPropagation()}
-        onclick={() => invoke('hide')}
-        title="Hide · {SHORTCUT} shows it again"
-        aria-label="Hide the bar; {SHORTCUT} shows it again"
-      >
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M4 8h8" />
-        </svg>
-      </button>
     {/if}
   </div>
+  {#if top && !leaving}
+    <!-- Under the pill, in the frame's transparent margin: shown on hover
+         without moving the pill or resizing the window. -->
+    <button
+      class="hide"
+      onmousedown={(e) => e.stopPropagation()}
+      ondblclick={(e) => e.stopPropagation()}
+      onclick={() => invoke('hide')}
+      title="Hide · {SHORTCUT} shows it again"
+      aria-label="Hide the bar; {SHORTCUT} shows it again"
+    >
+      <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 6.5 5 3.5 8 6.5" /></svg>
+    </button>
+  {/if}
 </div>
 
 <style>
@@ -267,6 +268,7 @@
   }
 
   .frame {
+    position: relative;
     display: inline-block;
     padding: 4px 12px 16px;
   }
@@ -276,6 +278,10 @@
     --text: #e6edf5;
     --muted: #8fa0b3;
     --c: #8494a6; /* the status color */
+    /* The entrance's rings and flash: the status color, or the brand cyan
+       where the status is a grey that would barely show. */
+    --glow: var(--c);
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     position: relative;
@@ -343,6 +349,10 @@
     font-weight: 600;
     font-size: 13px;
   }
+  .pill.ready,
+  .pill.idle {
+    --glow: #38c8f0;
+  }
   .ready .lbl,
   .idle .lbl {
     color: var(--text);
@@ -382,38 +392,56 @@
     background: #ff6b6b;
   }
 
+  /* Drops out from behind the pill's bottom center on hover. */
   .hide {
-    display: grid;
-    place-items: center;
+    position: absolute;
+    z-index: 0;
+    left: 50%;
+    top: 32px;
     width: 18px;
     height: 18px;
-    margin-right: -6px;
+    margin-left: -9px;
+    display: grid;
+    place-items: center;
     padding: 0;
-    border: 0;
-    border-radius: 9px;
-    background: none;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: linear-gradient(180deg, #1b222c, #151a21);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
     color: var(--muted);
-    opacity: 0.25;
     cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-10px) scale(0.6);
     transition:
       opacity 0.15s,
-      background 0.15s;
+      transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1),
+      color 0.15s,
+      border-color 0.15s;
   }
-  .pill:hover .hide,
+  .frame:hover .hide,
   .hide:focus-visible {
     opacity: 1;
+    pointer-events: auto;
+    transform: none;
   }
   .hide:hover {
-    background: var(--border);
     color: var(--text);
+    border-color: #34404f;
   }
   .hide svg {
     width: 10px;
     height: 10px;
     fill: none;
     stroke: currentColor;
-    stroke-width: 1.8;
+    stroke-width: 1.9;
     stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hide {
+      transform: none;
+    }
   }
 
   .more {
@@ -450,7 +478,7 @@
     width: 14px;
     height: 14px;
     margin: -7px 0 0 -7px;
-    color: #38c8f0;
+    color: var(--glow);
     overflow: visible;
     opacity: 0;
     pointer-events: none;
@@ -559,11 +587,11 @@
   @keyframes flash {
     0%,
     15% {
-      border-color: #38c8f0;
+      border-color: var(--glow);
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.06),
-        0 0 0 1px rgba(56, 200, 240, 0.5),
-        0 0 9px rgba(56, 200, 240, 0.55);
+        0 0 0 1px color-mix(in srgb, var(--glow) 50%, transparent),
+        0 0 9px color-mix(in srgb, var(--glow) 55%, transparent);
     }
   }
   @keyframes content-out {

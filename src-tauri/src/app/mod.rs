@@ -118,8 +118,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let pulse_dir = state::pulse_dir().ok_or("no home directory")?;
     place(&window, &pulse_dir)?;
     remember_place(&window, pulse_dir.join(PLACE_FILE));
-    watch_sessions(app.handle().clone(), pulse_dir.join("sessions"))?;
+    // Visibility first: it reads the fullscreen state before a waiting
+    // session can ask to show the pill.
     visibility::start(app.handle());
+    watch_sessions(app.handle().clone(), pulse_dir.join("sessions"))?;
     Ok(())
 }
 
