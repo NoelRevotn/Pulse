@@ -59,8 +59,100 @@
   /** The fold back, then the window shrinks to the pill. */
   const FOLD_MS = 320
   const CARD_MIN_WIDTH = 400
+  // Alerts (chosen in alerts-options.html and alert-sounds.html): the pill
+  // beats and says why. Settings (#16) will offer 'soft', 'low' and 'off'.
+  type Sound = 'chord' | 'soft' | 'low' | 'off'
+  const ALERT_SOUND = 'chord' as Sound
+  const ALERT_MS = 2800
+  /** Context or a usage limit crossing this % raises an alert. */
+  const ALERT_AT = CTX_HIGH
 
   let sessions: Session[] = $state([])
+
+  type AlertKind = 'waiting' | 'done' | 'over'
+  type Alert = { id: number; kind: AlertKind; label: string; msg: string }
+  let alert: Alert | null = $state(null)
+  let alertTimer: ReturnType<typeof setTimeout> | undefined
+  /** What each session looked like at the last update, to see what changed. */
+  const seen = new Map<string, { status: Status; pcts: (number | null | undefined)[] }>()
+  const RANK: Record<AlertKind, number> = { waiting: 0, over: 1, done: 2 }
+
+  /** Takes a new session list and raises the most important alert in it. */
+  function update(list: Session[]) {
+    let next: Omit<Alert, 'id'> | null = null
+    const raise = (a: Omit<Alert, 'id'>) => {
+      if (!next || RANK[a.kind] < RANK[next.kind]) next = a
+    }
+    for (const s of list) {
+      const pcts = [s.ctx_pct, current(s.limits?.five_h)?.pct, current(s.limits?.seven_d)?.pct]
+      const before = seen.get(s.session_id)
+      seen.set(s.session_id, { status: s.status, pcts })
+      if (s.inactive) continue
+      const where = s.project ?? s.cwd?.split(/[\\/]/).filter(Boolean).pop()
+      // A wait seen at launch counts: it is often what started the bar.
+      if (s.status === 'waiting' && before?.status !== 'waiting')
+        raise({ kind: 'waiting', label: LABELS.waiting, msg: where ? `in ${where}` : 'Claude needs you' })
+      if (!before) continue
+      if (s.status === 'done' && WORKING.includes(before.status))
+        raise({
+          kind: 'done',
+          label: LABELS.done,
+          msg: s.turn_started_at ? `finished in ${elapsed(s.updated_at - s.turn_started_at)}` : (where ?? ''),
+        })
+      ;['Context', '5h limit', '7d limit'].forEach((name, i) => {
+        const [was, is] = [before.pcts[i], pcts[i]]
+        if (was != null && is != null && was < ALERT_AT && is >= ALERT_AT)
+          raise({ kind: 'over', label: `${name} ${Math.round(is)}%`, msg: i ? 'is almost used' : 'compacts soon' })
+      })
+    }
+    for (const id of seen.keys()) if (!list.some((s) => s.session_id === id)) seen.delete(id)
+    sessions = list
+    if (next) {
+      clearTimeout(alertTimer)
+      alert = { ...(next as Omit<Alert, 'id'>), id: (alert?.id ?? 0) + 1 }
+      alertTimer = setTimeout(() => (alert = null), ALERT_MS)
+      if (!leaving) chime(alert.kind)
+    }
+  }
+
+  // Short tones made on the spot, no audio files. Each event has its own
+  // shape: a wait rises, done falls and resolves, a threshold repeats.
+  let audio: AudioContext | undefined
+  type Note = [hz: number, at: number, dur: number, gain: number]
+  const SOUNDS: Record<Exclude<Sound, 'off'>, Record<AlertKind, Note[]>> = {
+    chord: {
+      waiting: [[523, 0, 0.7, 0.06], [659, 0.07, 0.7, 0.06], [784, 0.14, 0.75, 0.06]],
+      done: [[784, 0, 0.7, 0.06], [659, 0.07, 0.7, 0.06], [523, 0.14, 0.8, 0.065]],
+      over: [[440, 0, 0.5, 0.07], [466, 0, 0.5, 0.05], [440, 0.2, 0.5, 0.07], [466, 0.2, 0.5, 0.05]],
+    },
+    soft: {
+      waiting: [[660, 0, 0.26, 0.12], [880, 0.13, 0.26, 0.12]],
+      done: [[784, 0, 0.26, 0.12], [523, 0.14, 0.26, 0.12]],
+      over: [[440, 0, 0.26, 0.12], [440, 0.18, 0.26, 0.12]],
+    },
+    low: {
+      waiting: [[440, 0, 0.26, 0.12], [587, 0.14, 0.26, 0.12]],
+      done: [[523, 0, 0.26, 0.12], [349, 0.15, 0.26, 0.12]],
+      over: [[294, 0, 0.26, 0.12], [294, 0.2, 0.26, 0.12]],
+    },
+  }
+  function chime(kind: AlertKind) {
+    if (ALERT_SOUND === 'off') return
+    audio ??= new AudioContext()
+    const t0 = audio.currentTime + 0.03
+    for (const [hz, at, dur, gain] of SOUNDS[ALERT_SOUND][kind]) {
+      const o = audio.createOscillator()
+      const g = audio.createGain()
+      const t = t0 + at
+      o.frequency.value = hz
+      g.gain.setValueAtTime(0, t)
+      g.gain.linearRampToValueAtTime(gain, t + 0.012)
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
+      o.connect(g).connect(audio.destination)
+      o.start(t)
+      o.stop(t + dur + 0.05)
+    }
+  }
   /** The app is about to quit: play the exit animation. */
   let leaving = $state(false)
   /** First data is in and painted: play the entrance (started earlier, it ran unseen). */
@@ -216,10 +308,10 @@
 
   onMount(() => {
     // Listen first: a snapshot fetched before that could overwrite a newer event.
-    const unlisten = listen<Session[]>('sessions', (e) => (sessions = e.payload))
+    const unlisten = listen<Session[]>('sessions', (e) => update(e.payload))
     unlisten
       .then(() => invoke<Session[]>('sessions'))
-      .then((s) => (sessions = s))
+      .then(update)
       // Two frames: the pill is laid out and the window has painted once.
       // Even if the snapshot failed, so the pill never stays invisible.
       .finally(() => requestAnimationFrame(() => requestAnimationFrame(() => (entered = true))))
@@ -267,12 +359,13 @@
   style:min-height={open ? `${cardHeight}px` : null}
 >
   <div
-    class="pill {top && !top.inactive ? top.status : 'idle'}"
+    class="pill {alert ? alert.kind : top && !top.inactive ? top.status : 'idle'}"
     class:working={top && !top.inactive && WORKING.includes(top.status)}
     class:empty={!top}
     class:entered
     class:leaving
     class:open
+    class:alerting={alert != null}
     bind:offsetWidth={pillWidth}
   >
     <!-- The brand rings alone, before the pill stretches out from them. -->
@@ -287,7 +380,9 @@
         <circle class="ring" cx="32" cy="32" r="19" fill="none" stroke="currentColor" stroke-width="5.5" opacity=".6" />
       </svg>
       <!-- Only the status is announced; the ticking timer would repeat every second. -->
-      <span class="lbl" role="status">{top
+      <span class="lbl" role="status">{alert
+          ? alert.label
+          : top
           ? label
           : sessions.length
             ? 'All sessions inactive'
@@ -295,7 +390,9 @@
               ? 'All sessions ended'
               : 'No active sessions'}</span>
     </span>
-    {#if top}
+    {#if alert}
+      {#key alert.id}<span class="msg">{alert.msg}</span>{/key}
+    {:else if top}
       {#if !top.inactive && WORKING.includes(top.status) && since}
         <span class="muted mono">{elapsed(now - since)}</span>
       {/if}
@@ -543,6 +640,38 @@
   }
   .done {
     --c: #5ccb8a;
+  }
+  .over {
+    --c: #ff6b6b;
+  }
+
+  /* Alert: the border lights in its color, the message unfolds, and (with
+     motion) the pill beats twice. */
+  .pill.alerting::before {
+    border-color: var(--c);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent),
+      0 0 12px color-mix(in srgb, var(--c) 50%, transparent);
+    transition:
+      border-color 0.3s,
+      box-shadow 0.3s;
+  }
+  .msg {
+    display: inline-block;
+    overflow: hidden;
+    color: var(--text);
+    animation:
+      say 0.5s cubic-bezier(0.3, 0.8, 0.3, 1) both,
+      fade-in 0.2s linear both;
+  }
+  @keyframes say {
+    from {
+      max-width: 0;
+    }
+    to {
+      max-width: 320px;
+    }
   }
 
   /* The status capsule: tinted with the status color. */
@@ -1013,6 +1142,11 @@
     .pill.leaving > :not(.seed) {
       animation: content-out 0.6s linear both;
     }
+    .pill.entered.alerting {
+      animation:
+        pop 0.9s linear both,
+        beat 1.1s cubic-bezier(0.3, 0.7, 0.4, 1) 2;
+    }
     .working .ring {
       transform-origin: 32px 32px;
       animation: ring 1.8s ease-out infinite;
@@ -1138,6 +1272,22 @@
     }
     to {
       opacity: 0;
+    }
+  }
+
+  @keyframes beat {
+    14% {
+      transform: scale(1.09);
+    }
+    28% {
+      transform: none;
+    }
+    42% {
+      transform: scale(1.05);
+    }
+    70%,
+    100% {
+      transform: none;
     }
   }
 
