@@ -1,0 +1,89 @@
+//! Runs the real `pulse` binary as Claude Code would: every hook must print
+//! nothing (output can cost tokens) and exit 0, even with bad input.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+fn run_hook(home: &Path, args: &[&str], stdin: &str) -> std::process::Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pulse"))
+        .args(args)
+        // `home_dir` reads USERPROFILE on Windows and HOME elsewhere.
+        .env("USERPROFILE", home)
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn every_hook_is_silent_and_exits_zero() {
+    let home = std::env::temp_dir().join(format!("pulse-hook-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude");
+    let cases = [
+        ("SessionStart", "session-start"),
+        ("SessionStart", "session-start-desktop"),
+        ("UserPromptSubmit", "user-prompt-submit"),
+        ("PreToolUse", "pre-tool-use"),
+        ("PermissionRequest", "permission-request"),
+        ("Notification", "notification"),
+        ("PostToolUse", "post-tool-use"),
+        ("SubagentStop", "subagent-stop"),
+        ("Stop", "stop"),
+        ("SessionEnd", "session-end"),
+    ];
+    let mut runs: Vec<(String, Vec<&str>, String)> = cases
+        .iter()
+        .map(|(event, file)| {
+            let payload = std::fs::read_to_string(fixtures.join(format!("{file}.json"))).unwrap();
+            (event.to_string(), vec!["hook", "claude", event], payload)
+        })
+        .collect();
+    // Bad input must be just as quiet.
+    runs.push((
+        "bad json".into(),
+        vec!["hook", "claude", "Stop"],
+        "not json".into(),
+    ));
+    runs.push((
+        "empty stdin".into(),
+        vec!["hook", "claude", "Stop"],
+        String::new(),
+    ));
+    runs.push((
+        "unknown agent".into(),
+        vec!["hook", "codex", "Stop"],
+        "{}".into(),
+    ));
+
+    for (name, args, stdin) in &runs {
+        let out = run_hook(&home, args, stdin);
+        assert_eq!(out.status.code(), Some(0), "{name}: exit code");
+        assert!(
+            out.stdout.is_empty(),
+            "{name}: stdout {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            out.stderr.is_empty(),
+            "{name}: stderr {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let session = home
+        .join(".pulse/sessions")
+        .join("claude-00000000-0000-4000-8000-000000000001.json");
+    let json = std::fs::read_to_string(session).unwrap();
+    assert!(json.contains(r#""status": "idle""#), "{json}");
+    std::fs::remove_dir_all(&home).unwrap();
+}

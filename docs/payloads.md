@@ -12,8 +12,8 @@ replaced with `<redacted>`, and ids and paths are fake.
 
 A throwaway project registered `pulse log hook` for every event below and
 `pulse log statusline` as the statusLine, in its own `.claude/settings.local.json`.
-`pulse log` appends the raw stdin payload to `~/.pulse/logs/<label>.jsonl`,
-prints nothing and always exits 0.
+`pulse log` (a temporary command, replaced by `pulse hook` in #6) appended the raw stdin payload to `~/.pulse/logs/<label>.jsonl`,
+printed nothing and always exited 0.
 
 ## Hook events
 
