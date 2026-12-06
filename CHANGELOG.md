@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Relicensed from MIT to Apache License 2.0, with a NOTICE file.
+
 ### Added
 
 - Repository foundations: contributing guide, security policy, issue and pull request templates, editor and line-ending settings.
