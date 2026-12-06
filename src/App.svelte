@@ -125,18 +125,19 @@
   })
 </script>
 
-<!-- Room around the pill for its shadow; the window is sized to this frame. -->
-<div class="frame" bind:this={frame}>
-  <!-- svelte-ignore a11y_no_static_element_interactions: drag, wheel and double click are mouse shortcuts; the button below does the same -->
-  <div
-    class="pill {top?.status ?? 'idle'}"
-    class:working={top && WORKING.includes(top.status)}
-    onmousedown={down}
-    onmousemove={move}
-    onmouseup={() => (press = null)}
-    onwheel={wheel}
-    ondblclick={() => (pinned = null)}
-  >
+<!-- Room around the pill for its shadow; the window is sized to this frame,
+     which also takes drags, so its edges are not dead space. -->
+<!-- svelte-ignore a11y_no_static_element_interactions: drag, wheel and double click are mouse shortcuts; the button below does the same -->
+<div
+  class="frame"
+  bind:this={frame}
+  onmousedown={down}
+  onmousemove={move}
+  onmouseup={() => (press = null)}
+  onwheel={wheel}
+  ondblclick={() => (pinned = null)}
+>
+  <div class="pill {top?.status ?? 'idle'}" class:working={top && WORKING.includes(top.status)}>
     <span class="cap">
       <!-- The brand's pulse rings (assets/logo-small.svg), in the status color. -->
       <svg class="ind" viewBox="0 0 64 64" aria-hidden="true">
@@ -160,7 +161,7 @@
           class="meter"
           class:warn={top.ctx_pct >= CTX_WARN}
           class:high={top.ctx_pct >= CTX_HIGH}
-          aria-hidden="true"><i style="width: {Math.min(100, top.ctx_pct)}%"></i></span
+          aria-hidden="true"><i style="width: {Math.max(0, Math.min(100, top.ctx_pct))}%"></i></span
         >
         <span class="muted mono">{Math.round(top.ctx_pct)}% ctx</span>
       {/if}
