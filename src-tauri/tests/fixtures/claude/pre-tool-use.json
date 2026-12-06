@@ -1,0 +1,18 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "C:/Users/user/.claude/projects/C--Users-user-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "C:/Users/user/project",
+  "scratchpad_dir": "C:/Users/user/AppData/Local/Temp/claude/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000002",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "C:/Users/user/project/hello.txt",
+    "content": "<redacted>"
+  },
+  "tool_use_id": "toolu_0001"
+}

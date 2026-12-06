@@ -1,0 +1,16 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "C:/Users/user/.claude/projects/C--Users-user-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "C:/Users/user/project",
+  "scratchpad_dir": "C:/Users/user/AppData/Local/Temp/claude/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000002",
+  "permission_mode": "auto",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "<redacted>",
+  "background_tasks": [],
+  "session_crons": []
+}
