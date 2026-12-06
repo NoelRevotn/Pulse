@@ -72,8 +72,24 @@ fn handle(
         .map(Path::new)
         .and_then(transcript::latest);
     let model_id = latest.as_ref().and_then(|l| l.model_id.clone()).or(p.model);
-    let started_resumed = p.source.as_deref() == Some("resume");
     let prior = Session::load(dir, AGENT, &p.session_id).ok();
+    let start = (event_name == "SessionStart")
+        .then_some(p.source.as_deref())
+        .flatten();
+    let new_conversation = matches!(start, Some("startup" | "clear"));
+    let fresh =
+        new_conversation || (start != Some("resume") && prior.as_ref().is_some_and(|s| s.fresh));
+    let tokens = latest.as_ref().map(|l| {
+        let t = &l.tokens;
+        t.input
+            .saturating_add(t.cache_read)
+            .saturating_add(t.cache_write)
+    });
+    let prior_peak = match (new_conversation, &prior) {
+        (false, Some(s)) => s.peak_tokens,
+        _ => 0,
+    };
+    let peak = prior_peak.max(tokens.unwrap_or(0));
     // Only the statusLine sets `model`: with it, Claude's own % is kept.
     let has_statusline = prior.as_ref().is_some_and(|s| s.model.is_some());
     let ctx = match (&latest, model_id.as_deref(), paths, has_statusline) {
@@ -83,7 +99,8 @@ fn handle(
             p.cwd.as_deref(),
             l,
             model,
-            started_resumed || prior.as_ref().is_some_and(|s| s.resumed),
+            peak,
+            fresh,
             event_name == "PreCompact" && p.trigger.as_deref() == Some("auto"),
         ),
         _ => None,
@@ -96,9 +113,8 @@ fn handle(
         if let Some(latest) = latest {
             s.tokens = Some(latest.tokens);
         }
-        if started_resumed {
-            s.resumed = true;
-        }
+        s.fresh = fresh;
+        s.peak_tokens = peak;
         // Without a statusLine (desktop app) new tokens make an old % stale,
         // so an unknown % clears it rather than leaving a wrong number.
         if s.model.is_none() {
@@ -111,13 +127,15 @@ fn handle(
 /// The context % of a session without a statusLine, resolved the way Claude
 /// Code resolves its auto-compact window (see `state::models`). Also records
 /// what this session proves about its surface's window.
+#[allow(clippy::too_many_arguments)] // all plain inputs of one resolution
 fn context(
     pulse_dir: &Path,
     paths: &models::Paths,
     cwd: Option<&str>,
     latest: &transcript::Latest,
     model: &str,
-    resumed: bool,
+    peak: u64,
+    fresh: bool,
     auto_compacting: bool,
 ) -> Option<(f64, models::Source)> {
     let env = |k: &str| std::env::var(k).ok();
@@ -129,12 +147,12 @@ fn context(
         .input
         .saturating_add(t.cache_read)
         .saturating_add(t.cache_write);
-    if let Some(regime) = models::evidence(&facts, tokens, resumed, auto_compacting) {
+    if let Some(regime) = models::evidence(&facts, tokens, fresh, auto_compacting) {
         let _ = models::record_evidence(pulse_dir, surface, model, version, &facts, regime);
     }
     let store = models::load(pulse_dir);
     let regime = store.regime(surface, model, version, &facts);
-    let (pct, source) = models::resolve(&facts, tokens, regime)?;
+    let (pct, source) = models::resolve(&facts, tokens, peak, regime)?;
     (source != models::Source::Evidence || store.trusted(model, version)).then_some((pct, source))
 }
 
@@ -257,14 +275,14 @@ mod tests {
         assert_eq!(Session::load(&dir, AGENT, "s1").unwrap().ctx_pct, None);
         // A session past 400K without compacting proves this surface runs at 1M...
         let facts = models::gather(&paths, &|_| None, None, "claude-opus-5-5", "cc", V);
-        let regime = models::evidence(&facts, 792_890, false, false).unwrap();
+        let regime = models::evidence(&facts, 792_890, true, false).unwrap();
         models::record_evidence(&dir, "cc", "claude-opus-5-5", V, &facts, regime).unwrap();
         handle("Stop", &payload.to_string(), &dir, &dir, Some(&paths), 3).unwrap();
         let s = Session::load(&dir, AGENT, "s1").unwrap();
         assert_eq!(s.ctx_pct, Some(5.0)); // 52,210 / 1M
         assert_eq!(s.ctx_source, Some(models::Source::Evidence));
         // An auto compaction on the same version contradicts it: ambiguous, no %.
-        let regime = models::evidence(&facts, 367_867, false, true).unwrap();
+        let regime = models::evidence(&facts, 367_867, true, true).unwrap();
         models::record_evidence(&dir, "cc", "claude-opus-5-5", V, &facts, regime).unwrap();
         handle("Stop", &payload.to_string(), &dir, &dir, Some(&paths), 4).unwrap();
         assert_eq!(Session::load(&dir, AGENT, "s1").unwrap().ctx_pct, None);
@@ -276,6 +294,12 @@ mod tests {
             Session::load(&dir, AGENT, "s1").unwrap().ctx_pct,
             Some(13.0)
         ); // / 400K
+        // A conversation that once went past 400K may still run raised after
+        // compacting: no % rather than one against the wrong window.
+        state::update(&dir, AGENT, "s1", 4, |s| s.peak_tokens = 950_000).unwrap();
+        handle("Stop", &payload.to_string(), &dir, &dir, Some(&paths), 4).unwrap();
+        let s = Session::load(&dir, AGENT, "s1").unwrap();
+        assert_eq!((s.ctx_pct, s.peak_tokens), (None, 950_000));
         // A PreCompact hook with trigger "auto" records that evidence by itself.
         std::fs::remove_file(dir.join("models.json")).unwrap();
         let mut compact = payload.clone();
@@ -306,12 +330,33 @@ mod tests {
     }
 
     #[test]
-    fn resumed_sessions_are_marked() {
-        let dir = temp_dir("resume");
-        let start = r#"{"session_id":"s1","source":"resume"}"#;
-        handle("SessionStart", start, &dir, &dir, None, 1).unwrap();
-        handle("Stop", r#"{"session_id":"s1"}"#, &dir, &dir, None, 2).unwrap();
-        assert!(Session::load(&dir, AGENT, "s1").unwrap().resumed);
+    fn only_sessions_seen_starting_are_fresh() {
+        let dir = temp_dir("fresh");
+        let fresh = |id: &str| Session::load(&dir, AGENT, id).unwrap().fresh;
+        let stop = |id: &str| format!(r#"{{"session_id":"{id}"}}"#);
+        handle(
+            "SessionStart",
+            r#"{"session_id":"a","source":"startup"}"#,
+            &dir,
+            &dir,
+            None,
+            1,
+        )
+        .unwrap();
+        handle("Stop", &stop("a"), &dir, &dir, None, 2).unwrap();
+        assert!(fresh("a"));
+        handle(
+            "SessionStart",
+            r#"{"session_id":"a","source":"resume"}"#,
+            &dir,
+            &dir,
+            None,
+            3,
+        )
+        .unwrap();
+        assert!(!fresh("a"));
+        handle("Stop", &stop("b"), &dir, &dir, None, 4).unwrap(); // joined midway
+        assert!(!fresh("b"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

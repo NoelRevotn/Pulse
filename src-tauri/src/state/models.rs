@@ -75,7 +75,10 @@ fn pct(tokens: u64, window: u64) -> f64 {
 }
 
 /// The context % for `tokens`, or `None` when it cannot be known for sure.
-pub fn resolve(f: &Facts, tokens: u64, regime: Option<Regime>) -> Option<(f64, Source)> {
+/// `peak` is the most tokens this conversation has had: once past the tuned
+/// window it may run raised (Claude Code keeps a raise for the conversation),
+/// even after compacting back under it.
+pub fn resolve(f: &Facts, tokens: u64, peak: u64, regime: Option<Regime>) -> Option<(f64, Source)> {
     let full = f.full?;
     if f.compact_disabled {
         return Some((pct(tokens, full), Source::Rule));
@@ -94,8 +97,8 @@ pub fn resolve(f: &Facts, tokens: u64, regime: Option<Regime>) -> Option<(f64, S
     let window = match regime {
         _ if auto == full || far_past => full,
         Some(Regime::Full) => full,
-        Some(Regime::Auto) if tokens <= auto => auto,
-        // Just past the tuned window: about to compact, or raised. Unknown.
+        Some(Regime::Auto) if peak.max(tokens) <= auto => auto,
+        // Past the tuned window at some point: compacting, or raised. Unknown.
         _ => return None,
     };
     Some((pct(tokens, window), Source::Evidence))
@@ -203,7 +206,11 @@ pub fn gather(
         .or_else(|| setting.as_ref().and_then(parse_window)); // "auto" parses to None
 
     let claude_json = read_json(&paths.claude_json).unwrap_or_default();
-    let truthy = |k: &str| env(k).is_some_and(|v| !matches!(v.as_str(), "" | "0" | "false"));
+    // Claude Code's own truthy values.
+    let truthy = |k: &str| {
+        env(k)
+            .is_some_and(|v| ["1", "true", "yes", "on"].contains(&v.trim().to_lowercase().as_str()))
+    };
     let enabled = files
         .iter()
         .find_map(|s| s.get("autoCompactEnabled")?.as_bool())
@@ -363,9 +370,10 @@ impl Store {
 }
 
 /// What a session's tokens prove about its surface's regime, if anything.
-/// A resumed conversation can run raised, so it proves nothing.
-pub fn evidence(f: &Facts, tokens: u64, resumed: bool, auto_compacting: bool) -> Option<Regime> {
-    if resumed || f.configured.is_some() || f.compact_disabled || f.legacy {
+/// Only a conversation Pulse saw start fresh (not resumed, not joined midway)
+/// can prove the full window: a resumed one can run raised.
+pub fn evidence(f: &Facts, tokens: u64, fresh: bool, auto_compacting: bool) -> Option<Regime> {
+    if f.configured.is_some() || f.compact_disabled || f.legacy {
         return None;
     }
     let (auto, full) = (f.auto?, f.full?);
@@ -373,7 +381,7 @@ pub fn evidence(f: &Facts, tokens: u64, resumed: bool, auto_compacting: bool) ->
         return None;
     }
     if tokens as f64 > auto as f64 * RAISED_MARGIN {
-        Some(Regime::Full) // with the tuned window it would have compacted long before
+        fresh.then_some(Regime::Full) // with the tuned window it would have compacted long before
     } else if auto_compacting {
         Some(Regime::Auto) // compacting below the tuned window
     } else {
@@ -428,7 +436,7 @@ pub fn self_check(
     if tokens == 0 {
         return Ok(());
     }
-    let candidates = match (resolve(f, tokens, None), f.full) {
+    let candidates = match (resolve(f, tokens, tokens, None), f.full) {
         (Some((p, Source::Rule)), _) => vec![p],
         (_, Some(full)) if f.configured.is_none() && !f.compact_disabled && !f.legacy => {
             let mut c = vec![pct(tokens, full)];
@@ -509,64 +517,88 @@ mod tests {
             compact_disabled: true,
             ..auto_facts()
         };
-        assert_eq!(resolve(&off, 103_700, None), Some((10.0, Source::Rule)));
+        assert_eq!(
+            resolve(&off, 103_700, 103_700, None),
+            Some((10.0, Source::Rule))
+        );
         let legacy = Facts {
             legacy: true,
             ..auto_facts()
         };
-        assert_eq!(resolve(&legacy, 103_700, None), Some((10.0, Source::Rule)));
+        assert_eq!(
+            resolve(&legacy, 103_700, 103_700, None),
+            Some((10.0, Source::Rule))
+        );
         // A configured window applied before v2.1.334 too.
         let legacy_set = Facts {
             configured: Some(500_000),
             ..legacy
         };
         assert_eq!(
-            resolve(&legacy_set, 103_700, None),
+            resolve(&legacy_set, 103_700, 103_700, None),
             Some((21.0, Source::Rule))
         );
         let set = Facts {
             configured: Some(500_000),
             ..auto_facts()
         };
-        assert_eq!(resolve(&set, 250_000, None), Some((50.0, Source::Rule)));
+        assert_eq!(
+            resolve(&set, 250_000, 250_000, None),
+            Some((50.0, Source::Rule))
+        );
         // Raised past the configured window: size unknown.
-        assert_eq!(resolve(&set, 600_000, None), None);
+        assert_eq!(resolve(&set, 600_000, 600_000, None), None);
         // Above the model's window it is capped, as Claude Code does.
         let big = Facts {
             configured: Some(2_000_000),
             ..auto_facts()
         };
-        assert_eq!(resolve(&big, 500_000, None), Some((50.0, Source::Rule)));
+        assert_eq!(
+            resolve(&big, 500_000, 500_000, None),
+            Some((50.0, Source::Rule))
+        );
     }
 
     #[test]
     fn auto_needs_evidence_unless_past_the_tuned_window() {
         let f = auto_facts();
         // Real numbers: terminal /context 168.3K / 400K = 42%, desktop 103.7K / 1M = 10%.
-        assert_eq!(resolve(&f, 103_700, None), None);
+        assert_eq!(resolve(&f, 103_700, 103_700, None), None);
         assert_eq!(
-            resolve(&f, 168_300, Some(Regime::Auto)),
+            resolve(&f, 168_300, 168_300, Some(Regime::Auto)),
             Some((42.0, Source::Evidence))
         );
         assert_eq!(
-            resolve(&f, 103_700, Some(Regime::Full)),
+            resolve(&f, 103_700, 103_700, Some(Regime::Full)),
             Some((10.0, Source::Evidence))
         );
-        assert_eq!(resolve(&f, 792_890, None), Some((79.0, Source::Evidence)));
-        // One turn that overshot 400K before compacting is not a raised window.
-        assert_eq!(resolve(&f, 430_000, None), None);
-        assert_eq!(resolve(&f, 430_000, Some(Regime::Auto)), None);
         assert_eq!(
-            resolve(&f, 430_000, Some(Regime::Full)),
+            resolve(&f, 792_890, 792_890, None),
+            Some((79.0, Source::Evidence))
+        );
+        // One turn that overshot 400K before compacting is not a raised window.
+        assert_eq!(resolve(&f, 430_000, 430_000, None), None);
+        assert_eq!(resolve(&f, 430_000, 430_000, Some(Regime::Auto)), None);
+        // Once past the tuned window, compacting back under it proves no lower window.
+        assert_eq!(resolve(&f, 100_000, 950_000, Some(Regime::Auto)), None);
+        assert_eq!(
+            resolve(&f, 100_000, 950_000, Some(Regime::Full)),
+            Some((10.0, Source::Evidence))
+        );
+        assert_eq!(
+            resolve(&f, 430_000, 430_000, Some(Regime::Full)),
             Some((43.0, Source::Evidence))
         );
         // Unknown model, or no cached auto window: nothing.
-        assert_eq!(resolve(&Facts::default(), 1000, Some(Regime::Auto)), None);
+        assert_eq!(
+            resolve(&Facts::default(), 1000, 1000, Some(Regime::Auto)),
+            None
+        );
         let no_auto = Facts {
             auto: None,
             ..auto_facts()
         };
-        assert_eq!(resolve(&no_auto, 1000, Some(Regime::Auto)), None);
+        assert_eq!(resolve(&no_auto, 1000, 1000, Some(Regime::Auto)), None);
         // A model whose tuned window is its full window needs no evidence.
         let small = Facts {
             full: Some(200_000),
@@ -574,7 +606,7 @@ mod tests {
             ..Facts::default()
         };
         assert_eq!(
-            resolve(&small, 100_000, None),
+            resolve(&small, 100_000, 100_000, None),
             Some((50.0, Source::Evidence))
         );
     }
@@ -582,16 +614,17 @@ mod tests {
     #[test]
     fn evidence_rules() {
         let f = auto_facts();
-        assert_eq!(evidence(&f, 792_890, false, false), Some(Regime::Full));
-        assert_eq!(evidence(&f, 792_890, true, false), None); // resumed proves nothing
+        assert_eq!(evidence(&f, 792_890, true, false), Some(Regime::Full));
+        assert_eq!(evidence(&f, 792_890, false, false), None); // not seen starting fresh
         assert_eq!(evidence(&f, 367_867, false, true), Some(Regime::Auto));
+        assert_eq!(evidence(&f, 367_867, true, true), Some(Regime::Auto));
         assert_eq!(evidence(&f, 200_000, false, false), None);
-        assert_eq!(evidence(&f, 430_000, false, false), None); // overshoot, not proof
+        assert_eq!(evidence(&f, 430_000, true, false), None); // overshoot, not proof
         let set = Facts {
             configured: Some(500_000),
             ..auto_facts()
         };
-        assert_eq!(evidence(&set, 792_890, false, false), None);
+        assert_eq!(evidence(&set, 792_890, true, false), None);
     }
 
     #[test]

@@ -84,21 +84,25 @@ Each % carries a `ctx_source`:
 - `statusline`: Claude's own value (terminal).
 - `rule`: fixed by settings, env, auto-compaction off, or a version before 2.1.334. Exact.
 - `evidence`: `auto`, once the surface (terminal or desktop), model and version
-  have shown which window they use. A non-resumed session past 1.25× the auto
+  have shown which window they use. A session Pulse saw start (`SessionStart`
+  startup or clear; not resumed, not joined midway) past 1.25× the auto
   window proves the full window (a turn can overshoot before compacting, so just
   past it proves nothing), and an auto compaction below it proves `auto`.
   Evidence expires when the version or the prompt state changes. Seeing both regimes on
   the same version (a scheduled task or a huge system prompt raises one
-  conversation) makes it ambiguous: no % until the version changes.
+  conversation) makes it ambiguous: no % until the version changes. A
+  conversation that has ever passed the auto window (`peak_tokens`) gets no
+  `auto` % afterwards, even after compacting, since Claude Code may keep it raised.
 - A 1M catalog window is trusted only for native-1M models (those with a cached
   auto window) and without `CLAUDE_CODE_DISABLE_1M_CONTEXT`; others can run at
   200K unless opted in with `[1m]`, which transcripts do not show.
 
 Without such certainty, `ctx_pct` stays empty and only tokens are known. `CLAUDE_CONFIG_DIR` is honoured.
-Known limits, all of which give "no %" or a missed override, never a crash: managed
-drop-in files and OS policy (registry/MDM) are not read, project settings are read
-from the session's `cwd` only (not its repo root), and a conversation Claude Code
-raised below 1.25× the auto window cannot be told apart. Every
+Known limits, never a crash: managed drop-in files, OS policy (registry/MDM) and
+`--autocompact` are not read, and project settings are read from the session's
+`cwd` only (not its repo root); a window set only there is missed, which can give an
+`evidence` % against the wrong window. VS Code and SDK sessions share the terminal's
+evidence, and the self-check only covers Claude Code versions the terminal runs. Every
 terminal statusLine render also checks this resolution against Claude's own %
 (`~/.pulse/models.json`, `checks`), and a single mismatch turns the `evidence`
 tier off for that model on that Claude Code version.
