@@ -14,6 +14,8 @@ pub mod state;
 /// Starts the desktop app (the bar).
 pub fn run() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![app::sessions, app::fit])
+        .setup(app::setup)
         .run(tauri::generate_context!())
         .expect("error while running the Pulse app");
 }
