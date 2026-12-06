@@ -18,7 +18,11 @@ pub fn run() {
         return;
     };
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app::sessions, app::fit])
+        .invoke_handler(tauri::generate_handler![
+            app::sessions,
+            app::fit,
+            app::visibility::hide
+        ])
         .setup(app::setup)
         .run(tauri::generate_context!())
         .expect("error while running the Pulse app");

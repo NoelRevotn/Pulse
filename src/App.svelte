@@ -35,6 +35,8 @@
   // Context meter thresholds (the plan's defaults; configurable in #16).
   const CTX_WARN = 60
   const CTX_HIGH = 85
+  /** The global show/hide shortcut, registered in src-tauri/src/app/visibility.rs. */
+  const SHORTCUT = navigator.userAgent.includes('Mac') ? '⌥⌘P' : 'Ctrl+Alt+P'
   const WORKING: Status[] = ['thinking', 'running', 'waiting', 'compacting']
 
   let sessions: Session[] = $state([])
@@ -133,6 +135,14 @@
       // Even if the snapshot failed, so the pill never stays invisible.
       .finally(() => requestAnimationFrame(() => requestAnimationFrame(() => (entered = true))))
     const unlistenClose = listen('closing', () => (leaving = true))
+    // Hidden (button, shortcut, fullscreen app) and shown again: same exit
+    // and entrance as closing and opening.
+    const unlistenHide = listen('hiding', () => (leaving = true))
+    const unlistenShow = listen('showing', () => {
+      leaving = false
+      entered = false
+      requestAnimationFrame(() => requestAnimationFrame(() => (entered = true)))
+    })
     const tick = setInterval(() => (now = Date.now()), 1000)
     // The window is as big as the pill, so it never covers anything else.
     const fit = new ResizeObserver(() => {
@@ -143,6 +153,8 @@
     return () => {
       unlisten.then((f) => f())
       unlistenClose.then((f) => f())
+      unlistenHide.then((f) => f())
+      unlistenShow.then((f) => f())
       clearInterval(tick)
       fit.disconnect()
     }
@@ -227,6 +239,19 @@
             >{/if}
         </button>
       {/if}
+      <!-- Always laid out, only faint until hovered: the pill keeps its width. -->
+      <button
+        class="hide"
+        onmousedown={(e) => e.stopPropagation()}
+        ondblclick={(e) => e.stopPropagation()}
+        onclick={() => invoke('hide')}
+        title="Hide · {SHORTCUT} shows it again"
+        aria-label="Hide the bar; {SHORTCUT} shows it again"
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M4 8h8" />
+        </svg>
+      </button>
     {/if}
   </div>
 </div>
@@ -355,6 +380,40 @@
   }
   .meter.high i {
     background: #ff6b6b;
+  }
+
+  .hide {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin-right: -6px;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    background: none;
+    color: var(--muted);
+    opacity: 0.25;
+    cursor: pointer;
+    transition:
+      opacity 0.15s,
+      background 0.15s;
+  }
+  .pill:hover .hide,
+  .hide:focus-visible {
+    opacity: 1;
+  }
+  .hide:hover {
+    background: var(--border);
+    color: var(--text);
+  }
+  .hide svg {
+    width: 10px;
+    height: 10px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
   }
 
   .more {
