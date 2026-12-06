@@ -388,10 +388,11 @@ pub fn git_branch(cwd: &Path) -> Option<String> {
     };
     let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
     let head = head.trim();
-    match head.strip_prefix("ref: refs/heads/") {
-        Some(branch) => Some(branch.to_string()),
-        None => head.get(..7).map(str::to_string),
+    if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
+        return (!branch.is_empty()).then(|| branch.to_string());
     }
+    // Detached: a commit id. Anything else (another kind of ref) shows nothing.
+    (head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit())).then(|| head[..7].to_string())
 }
 
 /// Sessions still open (not ended), the one that most needs the user first:
@@ -408,11 +409,13 @@ pub fn active_sessions(dir: &Path, now_ms: u64) -> Vec<Shown> {
         .filter_map(|e| serde_json::from_slice::<Session>(&fs::read(e.path()).ok()?).ok())
         .filter(|s| s.status != Status::Idle && !s.session_id.is_empty())
         .map(|mut s| {
-            if s.branch.is_none() {
+            let inactive = now_ms.saturating_sub(last_activity(&s)) >= INACTIVE_AFTER_MS;
+            // Only active sessions get a card, so only they need their branch.
+            if s.branch.is_none() && !inactive {
                 s.branch = s.cwd.as_deref().and_then(|c| git_branch(Path::new(c)));
             }
             Shown {
-                inactive: now_ms.saturating_sub(last_activity(&s)) >= INACTIVE_AFTER_MS,
+                inactive,
                 session: s,
             }
         })
@@ -502,6 +505,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(git_branch(&wt).as_deref(), Some("main"));
+        // Relative, as `git worktree` may write it: from the folder holding `.git`.
+        fs::write(
+            wt.join(".git"),
+            "gitdir: ../.git
+",
+        )
+        .unwrap();
+        assert_eq!(git_branch(&wt).as_deref(), Some("main"));
+        fs::write(
+            repo.join(".git/HEAD"),
+            "ref: refs/remotes/origin/main
+",
+        )
+        .unwrap();
+        assert_eq!(git_branch(&repo), None, "not a branch, not a commit");
         let _ = fs::remove_dir_all(&repo);
     }
 

@@ -99,7 +99,10 @@
         : top && LABELS[top.status],
   )
   const since = $derived(top && (top.turn_started_at ?? top.updated_at))
-  const five = $derived(top?.limits?.five_h?.pct)
+  /** A limit whose window has reset since it was reported: its % is stale, so none is shown. */
+  const current = (l: Limit | null | undefined) =>
+    l && (l.resets_at == null || l.resets_at * 1000 > now) ? l : null
+  const five = $derived(current(top?.limits?.five_h)?.pct)
 
   /** "Opus 5.5" from the statusLine, or from an id like "claude-opus-5-5". */
   function shortModel(s: Session): string | null {
@@ -121,17 +124,19 @@
   /** 12400 → "12.4k". */
   function count(n: number): string {
     if (n < 1000) return `${n}`
-    if (n < 1e6) return `${+(n / 1e3).toFixed(1)}k`
+    // 999 950 rounds to 1000k: show it as 1M.
+    if (n < 999_950) return `${+(n / 1e3).toFixed(1)}k`
     return `${+(n / 1e6).toFixed(1)}M`
   }
 
   function resets(l: Limit): string | null {
     if (l.resets_at == null) return null
-    const ms = l.resets_at * 1000 - now
-    if (ms <= 0) return 'resetting'
-    if (ms < 86_400_000) return `resets in ${elapsed(ms).replace(/ 00m$/, '')}`
+    const min = Math.ceil((l.resets_at * 1000 - now) / 60_000)
+    if (min < 60) return `resets in ${min}m`
+    if (min < 1440) return `resets in ${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m`
+    // English UI, 24 h clock: fits the column in any locale.
     const at = new Date(l.resets_at * 1000)
-    return `resets ${at.toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
+    return `resets ${at.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
   }
 
   function usd(s: Session): string | null {
@@ -150,8 +155,14 @@
   const cardHeight = $derived(32 + bodyHeight)
   function hoverIn() {
     clearTimeout(hoverTimer)
+    // Back while folding: unfold again at once.
+    if (open) {
+      unfolded = true
+      return
+    }
     hoverTimer = setTimeout(() => {
-      if (!top || top.inactive || leaving) return
+      // Never mid-drag: the window would resize while the OS moves it.
+      if (!top || top.inactive || leaving || press) return
       open = true
       requestAnimationFrame(() => requestAnimationFrame(() => (unfolded = open)))
     }, OPEN_AFTER_MS)
@@ -168,7 +179,9 @@
   $effect(() => {
     if (leaving || !top || top.inactive) {
       clearTimeout(hoverTimer)
-      open = unfolded = false
+      if (!open) return
+      unfolded = false
+      hoverTimer = setTimeout(() => (open = false), FOLD_MS)
     }
   })
 
@@ -190,6 +203,7 @@
   let press: { x: number; y: number } | null = null
   function down(e: MouseEvent) {
     press = e.button === 0 ? { x: e.screenX, y: e.screenY } : null
+    if (press && !open) clearTimeout(hoverTimer)
   }
   function move(e: MouseEvent) {
     // Released outside the pill: no button held any more, so no drag.
@@ -360,7 +374,7 @@
 {/snippet}
 
 {#snippet limits(s: Session)}
-  {#each [['5h', s.limits?.five_h], ['7d', s.limits?.seven_d]] as const as [name, l] (name)}
+  {#each [['5h', current(s.limits?.five_h)], ['7d', current(s.limits?.seven_d)]] as const as [name, l] (name)}
     {#if l}
       <div class="line">
         <span class="lab k">{name}</span>{@render bar(l.pct)}<span class="val mono">{Math.round(l.pct)}%</span>
@@ -373,7 +387,7 @@
 <!-- C2's bars: the detail sits next to the name. -->
 {#snippet bars(s: Session)}
   {@const t = s.tokens}
-  {#each [['Context', s.ctx_pct, t ? `${count(t.in + t.cache_read + t.cache_write)} tokens` : null], ['5-hour limit', s.limits?.five_h?.pct, s.limits?.five_h && resets(s.limits.five_h)], ['7-day limit', s.limits?.seven_d?.pct, s.limits?.seven_d && resets(s.limits.seven_d)]] as const as [name, pct, detail] (name)}
+  {#each [['Context', s.ctx_pct, t ? `${count(t.in + t.cache_read + t.cache_write)} tokens` : null], ['5-hour limit', current(s.limits?.five_h)?.pct, s.limits?.five_h && resets(s.limits.five_h)], ['7-day limit', current(s.limits?.seven_d)?.pct, s.limits?.seven_d && resets(s.limits.seven_d)]] as const as [name, pct, detail] (name)}
     {#if pct != null}
       <div class="c2b">
         <div class="top">
@@ -409,10 +423,13 @@
 {/snippet}
 
 {#snippet card(s: Session)}
-  {@const hasLimits = !!(s.limits?.five_h || s.limits?.seven_d)}
+  {@const hasLimits = !!(current(s.limits?.five_h) || current(s.limits?.seven_d))}
+  <!-- svelte-ignore a11y_no_static_element_interactions: only keeps the pill's mouse shortcuts off the card -->
   <div
     class="card {CARD_UNFOLD}"
     class:unfolded
+    ondblclick={(e) => e.stopPropagation()}
+    onwheel={(e) => e.stopPropagation()}
     style:--pw="{pillWidth}px"
     style:--cw="{cardWidth}px"
     style:--ch="{cardHeight}px"
