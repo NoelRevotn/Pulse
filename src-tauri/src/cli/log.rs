@@ -17,11 +17,7 @@ pub fn run(label: &str) {
 
 fn append(label: &str) -> io::Result<()> {
     // The label becomes a file name: allow only safe characters.
-    if label.is_empty()
-        || !label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+    if !crate::state::is_safe_id(label) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut payload = String::new();

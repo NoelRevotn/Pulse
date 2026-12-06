@@ -1,2 +1,350 @@
 //! Agent-agnostic session state: normalized events and status, and atomic
-//! writes to `~/.pulse/sessions/`. Implemented in issue #5.
+//! writes to `~/.pulse/sessions/<agent>-<session_id>.json`.
+//!
+//! Adapters in `agents/` turn each agent's payloads into an [`Event`]; this
+//! module only knows normalized types, so the bar works the same for any agent.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Version of the session file format. Bump it on incompatible changes.
+pub const SCHEMA_VERSION: u32 = 1;
+/// Tool details are truncated to this many characters (privacy rule).
+pub const DETAIL_MAX_CHARS: usize = 40;
+/// How many recent tool calls a session keeps.
+pub const TOOLS_KEPT: usize = 20;
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// Session open, waiting for the user's next prompt.
+    #[default]
+    Ready,
+    Thinking,
+    /// Running a tool; `Session::status_detail` names it.
+    Running,
+    /// Blocked on the user (permission prompt).
+    Waiting,
+    Compacting,
+    /// Finished the turn.
+    Done,
+    /// Session ended.
+    Idle,
+}
+
+/// What happened, already translated from the agent's own event names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    SessionStart,
+    PromptSubmitted,
+    ToolStart {
+        tool: String,
+        detail: Option<String>,
+    },
+    ToolEnd,
+    WaitingForUser,
+    Compacting,
+    Stop,
+    SessionEnd,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct Tokens {
+    #[serde(rename = "in")]
+    pub input: u64,
+    pub out: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct Limit {
+    pub pct: f64,
+    /// Unix seconds, as agents report it.
+    pub resets_at: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct Limits {
+    pub five_h: Option<Limit>,
+    pub seven_d: Option<Limit>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub name: String,
+    pub detail: Option<String>,
+    /// Unix milliseconds.
+    pub at: u64,
+}
+
+/// One session file. Every metric is optional: the UI hides what an agent
+/// does not report. `#[serde(default)]` lets newer optional fields be added
+/// without breaking files written by older versions.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct Session {
+    pub v: u32,
+    pub agent: String,
+    pub session_id: String,
+    pub cwd: Option<String>,
+    pub project: Option<String>,
+    pub branch: Option<String>,
+    pub status: Status,
+    pub status_detail: Option<String>,
+    /// Unix milliseconds.
+    pub started_at: u64,
+    /// Unix milliseconds; also tells how long the session has been in `status`.
+    pub updated_at: u64,
+    pub model: Option<String>,
+    pub ctx_pct: Option<f64>,
+    pub tokens: Option<Tokens>,
+    pub cost_usd: Option<f64>,
+    pub limits: Option<Limits>,
+    pub transcript_path: Option<String>,
+    /// Most recent last, at most `TOOLS_KEPT`.
+    pub tools: Vec<ToolCall>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            v: SCHEMA_VERSION,
+            agent: String::new(),
+            session_id: String::new(),
+            cwd: None,
+            project: None,
+            branch: None,
+            status: Status::default(),
+            status_detail: None,
+            started_at: 0,
+            updated_at: 0,
+            model: None,
+            ctx_pct: None,
+            tokens: None,
+            cost_usd: None,
+            limits: None,
+            transcript_path: None,
+            tools: Vec::new(),
+        }
+    }
+}
+
+impl Session {
+    pub fn new(agent: &str, session_id: &str, now_ms: u64) -> Self {
+        Self {
+            agent: agent.into(),
+            session_id: session_id.into(),
+            started_at: now_ms,
+            updated_at: now_ms,
+            ..Self::default()
+        }
+    }
+
+    /// The status map: how each normalized event moves the session.
+    pub fn apply(&mut self, event: Event, now_ms: u64) {
+        self.status_detail = None;
+        self.status = match event {
+            Event::SessionStart => Status::Ready,
+            Event::PromptSubmitted | Event::ToolEnd => Status::Thinking,
+            Event::ToolStart { tool, detail } => {
+                let detail = detail.map(|d| truncate(&d, DETAIL_MAX_CHARS));
+                self.status_detail = Some(tool.clone());
+                self.tools.push(ToolCall {
+                    name: tool,
+                    detail,
+                    at: now_ms,
+                });
+                let excess = self.tools.len().saturating_sub(TOOLS_KEPT);
+                self.tools.drain(..excess);
+                Status::Running
+            }
+            Event::WaitingForUser => Status::Waiting,
+            Event::Compacting => Status::Compacting,
+            Event::Stop => Status::Done,
+            Event::SessionEnd => Status::Idle,
+        };
+        self.updated_at = now_ms;
+    }
+
+    /// Writes the session atomically: readers see the old file or the new one,
+    /// never half of each.
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        let path = session_path(dir, &self.agent, &self.session_id)?;
+        fs::create_dir_all(dir)?;
+        // Unique per process so two writers never share a temp file.
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        // shortcut: on Windows rename fails if a reader holds the file open; retry is #19 hardening.
+        fs::rename(&tmp, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+    }
+
+    pub fn load(dir: &Path, agent: &str, session_id: &str) -> io::Result<Self> {
+        let bytes = fs::read(session_path(dir, agent, session_id)?)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+/// `~/.pulse/sessions`.
+pub fn sessions_dir() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join(".pulse").join("sessions"))
+}
+
+/// Ids come from agent payloads and become file names, so only a safe
+/// character set is accepted (no `..`, slashes or drive letters).
+pub fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn session_path(dir: &Path, agent: &str, session_id: &str) -> io::Result<PathBuf> {
+    if !is_safe_id(agent) || !is_safe_id(session_id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsafe agent or session id",
+        ));
+    }
+    Ok(dir.join(format!("{agent}-{session_id}.json")))
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pulse-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn status_map() {
+        let mut s = Session::new("claude", "s1", 1);
+        let cases = [
+            (Event::SessionStart, Status::Ready),
+            (Event::PromptSubmitted, Status::Thinking),
+            (
+                Event::ToolStart {
+                    tool: "Bash".into(),
+                    detail: None,
+                },
+                Status::Running,
+            ),
+            (Event::WaitingForUser, Status::Waiting),
+            (Event::ToolEnd, Status::Thinking),
+            (Event::Compacting, Status::Compacting),
+            (Event::Stop, Status::Done),
+            (Event::SessionEnd, Status::Idle),
+        ];
+        for (i, (event, expected)) in cases.into_iter().enumerate() {
+            s.apply(event, 10 + i as u64);
+            assert_eq!(s.status, expected);
+        }
+        assert_eq!(s.updated_at, 17);
+        assert_eq!(s.started_at, 1);
+    }
+
+    #[test]
+    fn tool_start_records_tool_and_truncates_detail() {
+        let mut s = Session::new("claude", "s1", 0);
+        let long = "é".repeat(50); // multi-byte: truncation must respect char boundaries
+        s.apply(
+            Event::ToolStart {
+                tool: "Bash".into(),
+                detail: Some(long),
+            },
+            5,
+        );
+        assert_eq!(s.status_detail.as_deref(), Some("Bash"));
+        let detail = s.tools[0].detail.as_deref().unwrap();
+        assert_eq!(detail.chars().count(), DETAIL_MAX_CHARS + 1); // + "…"
+        s.apply(Event::Stop, 6);
+        assert_eq!(s.status_detail, None);
+    }
+
+    #[test]
+    fn keeps_only_recent_tools() {
+        let mut s = Session::new("claude", "s1", 0);
+        for i in 0..25 {
+            s.apply(
+                Event::ToolStart {
+                    tool: format!("t{i}"),
+                    detail: None,
+                },
+                i,
+            );
+        }
+        assert_eq!(s.tools.len(), TOOLS_KEPT);
+        assert_eq!(s.tools[0].name, "t5");
+        assert_eq!(s.tools.last().unwrap().name, "t24");
+    }
+
+    #[test]
+    fn save_then_load_roundtrip_and_overwrite() {
+        let dir = temp_dir("roundtrip");
+        let mut s = Session::new("claude", "abc-123", 1);
+        s.tokens = Some(Tokens {
+            input: 5,
+            ..Tokens::default()
+        });
+        s.save(&dir).unwrap();
+        s.apply(Event::Stop, 2);
+        s.save(&dir).unwrap(); // replaces the existing file
+        assert_eq!(Session::load(&dir, "claude", "abc-123").unwrap(), s);
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["claude-abc-123.json"]); // no temp file left behind
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn schema_field_names() {
+        let mut s = Session::new("claude", "s1", 0);
+        s.tokens = Some(Tokens::default());
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["v"], 1);
+        assert_eq!(json["agent"], "claude");
+        assert_eq!(json["status"], "ready");
+        assert!(json["tokens"].get("in").is_some());
+        // Missing fields fall back to defaults (forward compatibility).
+        let old: Session = serde_json::from_str(r#"{"agent":"claude","session_id":"x"}"#).unwrap();
+        assert_eq!(old.v, SCHEMA_VERSION);
+        assert_eq!(old.status, Status::Ready);
+    }
+
+    #[test]
+    fn rejects_unsafe_ids() {
+        let dir = temp_dir("unsafe");
+        for bad in ["", "../x", "a/b", "a\\b", "C:x", "a.b"] {
+            assert!(!is_safe_id(bad), "{bad}");
+            assert_eq!(
+                Session::new("claude", bad, 0)
+                    .save(&dir)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert!(is_safe_id("00000000-0000-4000-8000-000000000001"));
+        assert!(!dir.exists());
+    }
+}
