@@ -38,6 +38,8 @@
   const WORKING: Status[] = ['thinking', 'running', 'waiting', 'compacting']
 
   let sessions: Session[] = $state([])
+  /** The app is about to quit: play the exit animation. */
+  let leaving = $state(false)
   let now = $state(Date.now())
   let frame: HTMLElement
   /** A session the user picked; null follows the one that most needs them. */
@@ -123,6 +125,7 @@
     // Listen first: a snapshot fetched before that could overwrite a newer event.
     const unlisten = listen<Session[]>('sessions', (e) => (sessions = e.payload))
     unlisten.then(() => invoke<Session[]>('sessions')).then((s) => (sessions = s))
+    const unlistenClose = listen('closing', () => (leaving = true))
     const tick = setInterval(() => (now = Date.now()), 1000)
     // The window is as big as the pill, so it never covers anything else.
     const fit = new ResizeObserver(() => {
@@ -132,6 +135,7 @@
     fit.observe(frame)
     return () => {
       unlisten.then((f) => f())
+      unlistenClose.then((f) => f())
       clearInterval(tick)
       fit.disconnect()
     }
@@ -153,6 +157,8 @@
   <div
     class="pill {top && !top.inactive ? top.status : 'idle'}"
     class:working={top && !top.inactive && WORKING.includes(top.status)}
+    class:empty={!top}
+    class:leaving
   >
     <span class="cap">
       <!-- The brand's pulse rings (assets/logo-small.svg), in the status color. -->
@@ -348,10 +354,54 @@
     color: #10141a;
   }
 
+  /* Only the capsule is shown: the right padding meant for the metrics would off-center it. */
+  .pill.empty {
+    padding-right: 4px;
+  }
+
+  /* Enter and exit, so the bar is noticed when it comes and goes. Reduced
+     motion keeps a plain fade. */
+  .pill {
+    transform-origin: 50% 0;
+    animation: fade-in 0.2s ease-out both;
+  }
+  .pill.leaving {
+    animation: fade-out 0.2s ease-in forwards;
+  }
+
   @media (prefers-reduced-motion: no-preference) {
+    .pill {
+      animation: pop-in 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+    }
+    .pill.leaving {
+      animation: pop-out 0.22s cubic-bezier(0.4, 0, 1, 1) forwards;
+    }
     .working .ring {
       transform-origin: 32px 32px;
       animation: ring 1.8s ease-out infinite;
+    }
+  }
+
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(-14px) scale(0.9);
+    }
+  }
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+      transform: translateY(-10px) scale(0.92);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes fade-out {
+    to {
+      opacity: 0;
     }
   }
 
