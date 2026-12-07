@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The snap point's placeholder is made when the pill is pressed and closed after the drop, instead of being kept hidden all session: about 15 MB less memory at rest.
+
 ### Fixed
 
 - With several tools running in parallel, the pill stays Running until the last one ends, instead of showing Thinking when the first one finishes.
