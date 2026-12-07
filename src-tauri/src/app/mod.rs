@@ -447,6 +447,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             let _ = handle.emit("theme", theme_for(Some(*system)));
         }
     });
+    state::prune(&pulse_dir.join("sessions"), state::now_ms());
     watch_sessions(app.handle().clone(), pulse_dir.join("sessions"))?;
     Ok(())
 }

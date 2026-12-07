@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clicking the pill without dragging no longer stops the card from opening.
 - Leaving the card and coming back while it folds no longer reopens it at once. It finishes closing, and the card opens again after the usual rest on the pill. A slip under 300 ms still keeps it open.
 - Switching from an inactive session back to an active one with the wheel opens the card again, without leaving and re-entering the pill.
+- Broken or empty session files no longer stop the bar or a hook. When the bar starts it clears ended sessions, broken files and temp files left by a crash, and a session with no activity for 24 h is no longer shown.
 
 ### Changed
 

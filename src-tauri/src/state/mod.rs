@@ -281,10 +281,22 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Unique per process so two writers never share a temp file.
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, bytes)?;
-    // shortcut: on Windows rename fails if a reader holds the file open; retry is #19 hardening.
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    // On Windows the rename fails while a reader has the file open (the bar
+    // reading it, an antivirus scan): such reads take a moment, so retry.
+    let mut tries = 0;
+    loop {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+    }
 }
 
 /// A lock file that exists while held and is removed on drop.
@@ -351,6 +363,49 @@ pub fn sessions_dir() -> Option<PathBuf> {
 /// inactive (left open, or its agent died without `SessionEnd`). The
 /// default; the user sets it in settings.
 pub const INACTIVE_AFTER_MS: u64 = 15 * 60 * 1000;
+
+/// No sign of life for this long: the session is gone (its agent died
+/// without `SessionEnd`). It is no longer shown, and its file is removed.
+pub const GONE_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Clears `~/.pulse/sessions` when the bar starts: ended sessions an hour
+/// on, gone ones, unreadable files, and temp and lock files a crashed writer
+/// left. Recent files stay: a hook may be writing them.
+pub fn prune(dir: &Path, now_ms: u64) {
+    const SETTLED_MS: u64 = 60 * 60 * 1000;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        let age = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map_or(0, |d| d.as_millis() as u64);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let remove = if name.ends_with(".tmp") || name.ends_with(".lock") {
+            age > 60_000
+        } else if name.ends_with(".json") {
+            match fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Session>(&b).ok())
+            {
+                None => age > SETTLED_MS,
+                Some(s) => {
+                    let quiet = now_ms.saturating_sub(last_activity(&s));
+                    (s.status == Status::Idle && quiet > SETTLED_MS) || quiet > GONE_AFTER_MS
+                }
+            }
+        } else {
+            false
+        };
+        if remove {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
 
 /// A session as the bar shows it. Not saved: `inactive` depends on the clock.
 #[derive(Serialize, Debug, Clone)]
@@ -484,7 +539,11 @@ pub fn active_sessions(dir: &Path, now_ms: u64, inactive_after_ms: u64) -> Vec<S
             {
                 return None;
             }
-            let inactive = now_ms.saturating_sub(last) >= inactive_after_ms;
+            let quiet = now_ms.saturating_sub(last);
+            if quiet >= GONE_AFTER_MS {
+                return None;
+            }
+            let inactive = quiet >= inactive_after_ms;
             // Only active sessions get a card, so only they need their branch.
             if s.branch.is_none() && !inactive {
                 s.branch = s.cwd.as_deref().and_then(|c| git_branch(Path::new(c)));
@@ -681,6 +740,94 @@ mod tests {
         s.save(&dir).unwrap();
         assert_eq!(View::load(&dir), View::default());
         assert_eq!(active_sessions(&dir, now_ms(), INACTIVE_AFTER_MS).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Sets a file's modification time `ago_ms` back.
+    fn age(path: &Path, ago_ms: u64) {
+        let t = std::time::SystemTime::now() - Duration::from_millis(ago_ms);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    #[test]
+    fn prune_clears_ended_gone_broken_and_leftover_files_only() {
+        let dir = temp_dir("prune");
+        let now = now_ms();
+        const H: u64 = 60 * 60 * 1000;
+        let save = |id: &str, status: Status, at: u64| {
+            let mut s = Session::new("claude", id, at);
+            s.status = status;
+            s.save(&dir).unwrap();
+            dir.join(format!("claude-{id}.json"))
+        };
+        let ended_old = save("ended-old", Status::Idle, now - 2 * H);
+        let ended_new = save("ended-new", Status::Idle, now - 60_000);
+        let gone = save("gone", Status::Thinking, now - 25 * H);
+        let quiet = save("quiet", Status::Done, now - 5 * H);
+        let broken = dir.join("claude-broken.json");
+        fs::write(&broken, b"{not json").unwrap();
+        age(&broken, 2 * H);
+        let empty = dir.join("claude-empty.json");
+        fs::write(&empty, b"").unwrap();
+        let tmp = dir.join("claude-x.123.tmp");
+        fs::write(&tmp, b"").unwrap();
+        age(&tmp, 120_000);
+        let lock = dir.join("claude-y.lock");
+        fs::write(&lock, b"").unwrap();
+        let view = dir.join(VIEW_FILE);
+        fs::write(&view, b"{}").unwrap();
+        age(&view, 48 * H);
+
+        prune(&dir, now);
+        for (path, kept) in [
+            (&ended_old, false),
+            (&ended_new, true),
+            (&gone, false),
+            (&quiet, true),
+            (&broken, false),
+            (&empty, true), // new: a hook may be mid-write
+            (&tmp, false),
+            (&lock, true),
+            (&view, true),
+        ] {
+            assert_eq!(path.exists(), kept, "{}", path.display());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_or_empty_files_never_stop_the_bar_or_a_hook() {
+        let dir = temp_dir("broken");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("claude-a.json"), b"").unwrap();
+        fs::write(dir.join("claude-b.json"), b"{\"status\": 12").unwrap();
+        fs::write(dir.join("claude-c.json"), [0xff, 0xfe, 0x00]).unwrap();
+        let now = now_ms();
+        assert!(active_sessions(&dir, now, INACTIVE_AFTER_MS).is_empty());
+        // A hook on a broken file starts the session over.
+        update(&dir, "claude", "b", now, |s| s.status = Status::Thinking).unwrap();
+        let s = Session::load(&dir, "claude", "b").unwrap();
+        assert_eq!(s.status, Status::Thinking);
+        assert_eq!(active_sessions(&dir, now, INACTIVE_AFTER_MS).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_gone_a_day_is_not_shown() {
+        let dir = temp_dir("gone");
+        let mut s = Session::new("claude", "old", 1);
+        s.status = Status::Waiting;
+        s.save(&dir).unwrap();
+        assert!(active_sessions(&dir, GONE_AFTER_MS + 2, INACTIVE_AFTER_MS).is_empty());
+        assert_eq!(
+            active_sessions(&dir, GONE_AFTER_MS - 2, INACTIVE_AFTER_MS).len(),
+            1
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
