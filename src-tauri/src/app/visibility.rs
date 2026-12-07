@@ -240,7 +240,10 @@ mod fullscreen {
                 let now_front = super::foreground();
                 if now_front != front {
                     front = now_front;
-                    super::raise(&app);
+                    // Start, search, Alt+Tab and the like stay over the pill.
+                    if !super::shell_surface(now_front) {
+                        super::raise(&app);
+                    }
                 }
                 let full = now();
                 if full != last {
@@ -264,6 +267,30 @@ fn foreground() -> usize {
     }
     // SAFETY: no arguments; returns a handle or null.
     unsafe { GetForegroundWindow() as usize }
+}
+
+/// Windows' own panels (Start, search, notifications, Alt+Tab, the
+/// taskbar): they belong over everything, the pill included.
+#[cfg(windows)]
+fn shell_surface(hwnd: usize) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetClassNameW(hwnd: *mut std::ffi::c_void, name: *mut u16, max: i32) -> i32;
+    }
+    let mut buf = [0u16; 64];
+    // SAFETY: writes at most 64 UTF-16 units into `buf`; 0 on failure.
+    let n = unsafe { GetClassNameW(hwnd as *mut _, buf.as_mut_ptr(), 64) };
+    let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+    matches!(
+        class.as_str(),
+        "Windows.UI.Core.CoreWindow"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "XamlExplorerHostIslandWindow"
+            | "MultitaskingViewFrame"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "NotifyIconOverflowWindow"
+    )
 }
 
 /// A shown pill back on top of the always-on-top windows, without taking
