@@ -46,6 +46,18 @@ export const LABELS: Record<Status, string> = {
   idle: 'Ended',
 }
 export const WORKING: Status[] = ['thinking', 'running', 'waiting', 'compacting']
+/** `status_detail` of a turn the user cut short (INTERRUPTED in src-tauri/src/state/mod.rs). */
+export const INTERRUPTED = 'interrupted'
+
+/** What a session is doing, in words. */
+export const statusLabel = (s: Session) =>
+  s.inactive
+    ? 'Inactive'
+    : s.status === 'running' && s.status_detail
+      ? `Running: ${s.status_detail}`
+      : s.status === 'done' && s.status_detail === INTERRUPTED
+        ? 'Interrupted'
+        : LABELS[s.status]
 
 /** A limit whose window has reset since it was reported: its % is stale, so none is shown. */
 export const currentLimit = (l: Limit | null | undefined, now: number) =>

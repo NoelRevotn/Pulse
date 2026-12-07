@@ -13,6 +13,8 @@
     elapsed,
     resetText,
     shortModel,
+    statusLabel,
+    INTERRUPTED,
     usd,
     type Limit,
     type Session,
@@ -103,7 +105,8 @@
         raise({ kind: 'waiting', label: LABELS.waiting, msg: where ? `in ${where}` : 'Claude needs you' })
       if (!before) continue
       check(`ctx:${s.session_id}`, 'Context', s.ctx_pct, 'compacts soon', settings.ctx_high)
-      if (s.status === 'done' && WORKING.includes(before.status))
+      // Cut short by the user: they know, no "finished".
+      if (s.status === 'done' && WORKING.includes(before.status) && s.status_detail !== INTERRUPTED)
         raise({
           kind: 'done',
           label: LABELS.done,
@@ -167,13 +170,7 @@
   const waitingElsewhere = $derived(
     sessions.filter((s) => s.status === 'waiting' && !s.inactive && s !== top).length,
   )
-  const label = $derived(
-    top?.inactive
-      ? 'Inactive'
-      : top?.status === 'running' && top.status_detail
-        ? `Running: ${top.status_detail}`
-        : top && LABELS[top.status],
-  )
+  const label = $derived(top && statusLabel(top))
   const since = $derived(top && (top.turn_started_at ?? top.updated_at))
   const current = (l: Limit | null | undefined) => currentLimit(l, now)
   const resets = (l: Limit) => resetText(l, now)

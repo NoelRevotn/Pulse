@@ -1018,13 +1018,44 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
     let mut watcher = notify::recommended_watcher(tx)?;
     watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
     std::thread::spawn(move || {
-        let _watcher = watcher; // lives as long as this thread
+        let mut watcher = watcher; // lives as long as this thread
         let mut idle_since = None;
         let mut waiting = std::collections::HashSet::new();
+        // The transcripts of working sessions: an interrupt shows only there.
+        let mut transcripts = std::collections::HashSet::<PathBuf>::new();
         loop {
             let now = state::now_ms();
             let set = settings::current();
-            let shown = state::active_sessions(&dir, now, set.inactive_after_ms());
+            let mut shown = state::active_sessions(&dir, now, set.inactive_after_ms());
+            let working: Vec<&state::Shown> = shown
+                .iter()
+                .filter(|s| !s.inactive && s.session.status.working())
+                .collect();
+            let cut = working
+                .iter()
+                .filter(|s| crate::agents::claude::catch_interrupt(&dir, &s.session, now))
+                .count();
+            if cut > 0 {
+                shown = state::active_sessions(&dir, now, set.inactive_after_ms());
+            }
+            let want: std::collections::HashSet<PathBuf> = shown
+                .iter()
+                .filter(|s| !s.inactive && s.session.status.working())
+                .filter_map(|s| s.session.transcript_path.as_deref().map(PathBuf::from))
+                .collect();
+            for gone in transcripts.difference(&want) {
+                let _ = watcher.unwatch(gone);
+            }
+            // A transcript that can't be watched is checked on the next refresh.
+            transcripts = want
+                .into_iter()
+                .filter(|p| {
+                    transcripts.contains(p)
+                        || watcher
+                            .watch(p, notify::RecursiveMode::NonRecursive)
+                            .is_ok()
+                })
+                .collect();
             // A session that starts waiting on the user brings a hidden pill back.
             let now_waiting: std::collections::HashSet<String> = shown
                 .iter()
