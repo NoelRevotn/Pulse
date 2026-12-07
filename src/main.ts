@@ -1,4 +1,5 @@
 import { mount } from 'svelte'
+import './lib/tokens.css'
 // The brand's fonts, bundled: latin subset, the weights the UI uses (500 text, 600 status).
 import '@fontsource/inter/latin-500.css'
 import '@fontsource/inter/latin-600.css'

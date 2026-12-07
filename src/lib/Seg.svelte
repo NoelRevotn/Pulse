@@ -55,8 +55,8 @@
     bottom: 2px;
     left: 0;
     border-radius: 6px;
-    background: #22d3ee22;
-    box-shadow: inset 0 0 0 1px #22d3ee55;
+    background: color-mix(in srgb, var(--accent) 13%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 33%, transparent);
   }
   .hl.ready {
     transition:
@@ -74,13 +74,13 @@
     transition: color 0.2s;
   }
   button:hover {
-    color: #e6edf5;
+    color: var(--text);
   }
   button[aria-checked='true'] {
-    color: #22d3ee;
+    color: var(--accent);
   }
   button:focus-visible {
-    outline: 2px solid #22d3ee;
+    outline: 2px solid var(--accent);
     outline-offset: -2px;
     border-radius: 6px;
   }

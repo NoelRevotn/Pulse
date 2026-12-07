@@ -110,9 +110,9 @@
       <span>%</span>
     </div>
     <div class="zones" class:bad={pairError === p} aria-hidden="true">
-      <i style:width="{Math.min(warn, 100)}%" style:background="#5ccb8a"></i>
-      <i style:width="{Math.max(0, Math.min(high, 100) - warn)}%" style:background="#f2b544"></i>
-      <i style:width="{Math.max(0, 100 - high)}%" style:background="#f2665c"></i>
+      <i style:width="{Math.min(warn, 100)}%" style:background="var(--green)"></i>
+      <i style:width="{Math.max(0, Math.min(high, 100) - warn)}%" style:background="var(--amber)"></i>
+      <i style:width="{Math.max(0, 100 - high)}%" style:background="var(--red)"></i>
     </div>
     {#if pairError === p}<span class="bad-text">Whole numbers, amber below red.</span>{/if}
   </div>
@@ -122,8 +122,8 @@
 <p class="sub">{SECTIONS[section][1]}</p>
 
 {#if section === 'bar'}
-  <div class="group">
-    <span class="K">Pill</span>
+  <div class="group" data-g="Pill">
+    <div class="gh"><span class="K">Pill</span><span class="gd">Always on screen.</span></div>
     <div class="row">
       <div>
         <div class="t">Cost</div>
@@ -147,8 +147,8 @@
     </div>
   </div>
 
-  <div class="group">
-    <span class="K">Card</span>
+  <div class="group" data-g="Card">
+    <div class="gh"><span class="K">Card</span><span class="gd">When you hover the pill.</span></div>
     <div class="row col">
       <div><div class="t">Layout</div><div class="d">What shows when you hover the pill.</div></div>
       <div class="thumbs" role="radiogroup" aria-label="Card layout">
@@ -194,8 +194,8 @@
     </div>
   </div>
 
-  <div class="group">
-    <span class="K">Position</span>
+  <div class="group" data-g="Position">
+    <div class="gh"><span class="K">Position</span><span class="gd">Where the pill sits.</span></div>
     <div class="row">
       <div>
         <div class="t">Reset position</div>
@@ -210,8 +210,8 @@
     </div>
   </div>
 {:else if section === 'alerts'}
-  <div class="group">
-    <span class="K">When</span>
+  <div class="group" data-g="When">
+    <div class="gh"><span class="K">When</span><span class="gd">Each one on or off.</span></div>
     <div class="row">
       <div><div class="t">Waiting for you</div><div class="d">A permission or a question.</div></div>
       {@render sw(settings.alerts.waiting, 'Alert when waiting for you', () =>
@@ -231,8 +231,8 @@
       )}
     </div>
   </div>
-  <div class="group">
-    <span class="K">Sound</span>
+  <div class="group" data-g="Sound">
+    <div class="gh"><span class="K">Sound</span><span class="gd">Made on the spot.</span></div>
     <div class="row">
       <div><div class="t">Sound</div><div class="d">▶ plays it.</div></div>
       <div class="inline">
@@ -251,8 +251,8 @@
       </div>
     </div>
   </div>
-  <div class="group">
-    <span class="K">Thresholds</span>
+  <div class="group" data-g="Thresholds">
+    <div class="gh"><span class="K">Thresholds</span><span class="gd">Amber from · red and alert from.</span></div>
     <div class="row">
       <div><div class="t">Context</div><div class="d">Amber from · red and alert from.</div></div>
       {@render thresholds('ctx', 'Context')}
@@ -263,8 +263,8 @@
     </div>
   </div>
 {:else}
-  <div class="group">
-    <span class="K">Timing</span>
+  <div class="group" data-g="Timing">
+    <div class="gh"><span class="K">Timing</span><span class="gd">When the bar leaves.</span></div>
     <div class="row">
       <div><div class="t">Close after the last session</div><div class="d">The bar leaves on its own when none is left.</div></div>
       <Seg
@@ -284,8 +284,8 @@
       />
     </div>
   </div>
-  <div class="group">
-    <span class="K">Shortcut</span>
+  <div class="group" data-g="Shortcut">
+    <div class="gh"><span class="K">Shortcut</span><span class="gd">Works from any app.</span></div>
     <div class="row">
       <div><div class="t">Show / hide</div><div class="d">Click, then press the new keys. Esc cancels.</div></div>
       <button
@@ -299,8 +299,8 @@
       </button>
     </div>
   </div>
-  <div class="group">
-    <span class="K">All</span>
+  <div class="group" data-g="All">
+    <div class="gh"><span class="K">All</span><span class="gd">Everything at once.</span></div>
     <div class="row">
       <div>
         <div class="t">Reset all settings</div>
@@ -318,34 +318,47 @@
 <style>
   h2 {
     margin: 0 0 2px;
-    font-size: 16px;
+    font-size: 18px;
   }
   .sub {
-    margin: 0 0 14px;
-    color: var(--dim);
+    margin: 0 0 8px;
+    color: var(--muted);
     font-size: 12.5px;
   }
   .group {
     margin: 0 0 20px;
   }
+  /* A group's title stays on top while its rows scroll under it. */
+  .gh {
+    position: sticky;
+    top: -20px;
+    z-index: 1;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 12px 0 8px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+  }
   .K {
-    display: block;
-    margin: 0 0 4px;
+    color: var(--text);
+    font: 600 12.5px Inter, sans-serif;
+  }
+  .gd {
     color: var(--dim);
-    font: 600 10px Inter, sans-serif;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 11.5px;
   }
   .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 18px;
+    min-height: 56px;
+    box-sizing: border-box;
     padding: 10px 0;
-    border-top: 1px solid #ffffff0d;
   }
-  .group > .K + .row {
-    border-top: 0;
+  .row + .row {
+    border-top: 1px solid #ffffff0a;
   }
   .row.col {
     display: block;
@@ -374,21 +387,21 @@
     cursor: pointer;
   }
   .btn:hover:not(:disabled) {
-    border-color: #22d3ee;
+    border-color: var(--accent);
   }
   .btn:disabled {
     color: var(--dim);
     cursor: default;
   }
   .btn.play {
-    color: #22d3ee;
+    color: var(--accent);
   }
   .btn.play:disabled {
     color: var(--dim);
   }
   button:focus-visible,
   input:focus-visible {
-    outline: 2px solid #22d3ee;
+    outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
 
@@ -417,11 +430,11 @@
       background 0.2s;
   }
   .sw.on {
-    background: #22d3ee55;
+    background: color-mix(in srgb, var(--accent) 33%, transparent);
   }
   .sw.on::after {
     transform: translateX(14px);
-    background: #22d3ee;
+    background: var(--accent);
   }
 
   .thumbs {
@@ -444,9 +457,9 @@
       background 0.2s;
   }
   .th[aria-checked='true'] {
-    border-color: #22d3ee;
-    background: #22d3ee10;
-    color: #e6edf5;
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 6%, transparent);
+    color: var(--text);
   }
   .mini-card {
     display: flex;
@@ -470,7 +483,7 @@
     background: #ffffff1c;
   }
   .bar {
-    background: linear-gradient(90deg, #22d3ee var(--w, 50%), #ffffff14 0);
+    background: linear-gradient(90deg, var(--accent) var(--w, 50%), #ffffff14 0);
   }
   .tiles {
     display: flex;
@@ -496,7 +509,7 @@
     height: 12px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: linear-gradient(180deg, #1b222c, #151a21);
+    background: var(--glass);
   }
   .unfold .c {
     position: absolute;
@@ -572,7 +585,7 @@
     width: 26px;
     height: 6px;
     border-radius: 3px;
-    background: #22d3ee;
+    background: var(--accent);
   }
   .scr.reset .pp {
     animation: home 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both;
@@ -603,7 +616,7 @@
     border: 1px solid var(--border);
     border-radius: 6px;
     background: #ffffff08;
-    color: #e6edf5;
+    color: var(--text);
     font: inherit;
     text-align: right;
   }
@@ -617,11 +630,11 @@
     transition: width 0.3s cubic-bezier(0.2, 0.7, 0.2, 1);
   }
   .zones.bad {
-    outline: 1px solid #f2665c;
+    outline: 1px solid var(--red);
   }
   .bad-text,
   .error {
-    color: #f2665c;
+    color: var(--red);
     font-size: 12px;
   }
   .error {
@@ -638,8 +651,8 @@
     cursor: pointer;
   }
   .key.capturing {
-    border-color: #22d3ee;
-    color: #22d3ee;
+    border-color: var(--accent);
+    color: var(--accent);
   }
 
   @media (prefers-reduced-motion: reduce) {

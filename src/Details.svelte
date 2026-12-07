@@ -3,7 +3,7 @@
   import { listen } from '@tauri-apps/api/event'
   import { getVersion } from '@tauri-apps/api/app'
   import { onMount } from 'svelte'
-  import { fly } from 'svelte/transition'
+  import { fade } from 'svelte/transition'
   import Settings from './Settings.svelte'
   import { followSettings, settings } from './lib/settings.svelte'
   import {
@@ -61,7 +61,27 @@
   let version = $state('')
   // No motion asked of the system: the panes swap at once.
   const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches
-  const enter = { y: 6, duration: motion ? 180 : 0 }
+  // A fade only: a slide pushed the content past the pane and flashed a scrollbar.
+  const enter = { duration: motion ? 150 : 0 }
+
+  // The section's groups, in the sidebar to jump to; the one in view is lit.
+  let pane: HTMLElement | undefined = $state()
+  let groups: string[] = $state([])
+  let inView = $state(0)
+  const groupEls = () => [...(pane?.querySelectorAll<HTMLElement>('[data-g]') ?? [])]
+  $effect(() => {
+    void section
+    groups = groupEls().map((g) => g.dataset.g!)
+    inView = 0
+  })
+  function spy() {
+    if (!pane) return
+    const top = pane.getBoundingClientRect().top
+    const atEnd = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2
+    const els = groupEls()
+    inView = atEnd ? els.length - 1 : Math.max(0, els.findLastIndex((g) => g.getBoundingClientRect().top - top <= pane!.clientHeight / 3))
+  }
+  const jump = (i: number) => groupEls()[i]?.scrollIntoView({ block: 'start', behavior: motion ? 'smooth' : 'auto' })
 
   async function reveal(what: 'transcript' | 'folder') {
     if (!selected) return
@@ -173,6 +193,14 @@
           >
         {/each}
       </div>
+      {#if groups.length > 1}
+        <div class="toc" aria-label="In {SECTIONS[sectionIndex][1]}">
+          <span class="K">In {SECTIONS[sectionIndex][1]}</span>
+          {#each groups as g, i (g)}
+            <button class:on={i === inView} onclick={() => jump(i)}>{g}</button>
+          {/each}
+        </div>
+      {/if}
       <div class="brand">
         <span class="logo">
           <svg viewBox="0 0 64 64" aria-hidden="true">
@@ -187,7 +215,15 @@
 
   {#if page === 'settings'}
     {#key section}
-      <div class="det set" id="settings-panel" role="tabpanel" aria-labelledby="tab-{section}" in:fly={enter}>
+      <div
+        class="det set"
+        id="settings-panel"
+        role="tabpanel"
+        aria-labelledby="tab-{section}"
+        bind:this={pane}
+        onscroll={spy}
+        in:fade={enter}
+      >
         <Settings {section} />
       </div>
     {/key}
@@ -300,19 +336,14 @@
   :global(html, body) {
     height: 100%;
     margin: 0;
-    background: #10141a;
-    color: #e6edf5;
+    background: var(--bg);
+    color: var(--text);
     font: 500 13px/1.35 Inter, sans-serif;
   }
   :global(#app) {
     height: 100%;
   }
   main {
-    --surface: #171d25;
-    --raised: #1d2530;
-    --border: #283240;
-    --muted: #8fa0b3;
-    --dim: #5d6b7c;
     display: flex;
     height: 100%;
   }
@@ -378,16 +409,16 @@
   }
   .thinking,
   .compacting {
-    --c: #38c8f0;
+    --c: var(--accent);
   }
   .running {
-    --c: #a08cff;
+    --c: var(--violet);
   }
   .waiting {
-    --c: #f2b544;
+    --c: var(--amber);
   }
   .done {
-    --c: #5ccb8a;
+    --c: var(--green);
   }
 
   /* Sessions: their own scroll. */
@@ -397,7 +428,7 @@
     width: 232px;
     overflow: hidden;
     border-right: 1px solid var(--border);
-    background: #0e1217;
+    background: var(--side);
   }
   /* Sessions or settings: one slides and fades out as the other comes in. */
   .view {
@@ -426,7 +457,7 @@
   }
   .back:hover {
     background: #ffffff0a;
-    color: #e6edf5;
+    color: var(--text);
   }
   .sk {
     padding: 4px 16px 6px;
@@ -446,7 +477,7 @@
     height: 34px;
     border-radius: 8px;
     background: var(--surface);
-    box-shadow: inset 2px 0 0 #22d3ee;
+    box-shadow: inset 2px 0 0 var(--accent);
     transition: transform 0.25s cubic-bezier(0.2, 0.7, 0.2, 1);
   }
   .ni {
@@ -463,13 +494,13 @@
   }
   .ni:hover,
   .ni[aria-selected='true'] {
-    color: #e6edf5;
+    color: var(--text);
   }
   .ni:focus-visible,
   .gear:focus-visible,
   .back:focus-visible,
   .link:focus-visible {
-    outline: 2px solid #22d3ee;
+    outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
   /* Only here: the brand, quiet, at the foot of the settings. */
@@ -491,7 +522,7 @@
   .logo svg {
     width: 20px;
     height: 20px;
-    color: #22d3ee;
+    color: var(--accent);
   }
   .by {
     color: var(--dim);
@@ -507,12 +538,44 @@
     cursor: pointer;
   }
   .link:hover {
-    color: #e6edf5;
+    color: var(--text);
   }
   .det.set {
     display: block;
     overflow-y: auto;
+    /* Room for the scrollbar kept, so the width never jumps. */
+    scrollbar-gutter: stable;
     padding: 20px 26px;
+  }
+  .toc {
+    display: flex;
+    flex-direction: column;
+    margin: 14px 8px 0 20px;
+    padding-left: 10px;
+    border-left: 1px solid var(--border);
+  }
+  .toc .K {
+    padding: 2px 0 4px;
+  }
+  .toc button {
+    padding: 3px 0;
+    border: 0;
+    background: none;
+    color: var(--dim);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+    transition: color 0.2s;
+  }
+  .toc button:hover {
+    color: var(--text);
+  }
+  .toc button.on {
+    color: var(--accent);
+  }
+  .toc button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   @media (prefers-reduced-motion: reduce) {
     .view,
@@ -539,8 +602,8 @@
       border-color 0.2s;
   }
   .gear:hover {
-    color: #22d3ee;
-    border-color: #22d3ee;
+    color: var(--accent);
+    border-color: var(--accent);
   }
   .list {
     flex: 1;
@@ -647,13 +710,13 @@
   .bar i {
     display: block;
     height: 100%;
-    background: #38c8f0;
+    background: var(--accent);
   }
   .bar.warn i {
-    background: #f2b544;
+    background: var(--amber);
   }
   .bar.high i {
-    background: #ff6b6b;
+    background: var(--red);
   }
   .bar.stack {
     height: 8px;
@@ -674,7 +737,8 @@
     padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background: var(--surface);
+    background: var(--glass);
+    box-shadow: var(--edge);
   }
   /* The timeline: its own scroll, newest first. */
   .tl {
@@ -714,7 +778,7 @@
     background: var(--border);
   }
   .tl li.now .dot {
-    background: #a08cff;
+    background: var(--violet);
     box-shadow: 0 0 0 3px rgba(160, 140, 255, 0.2);
   }
   .what {
@@ -781,11 +845,11 @@
     stroke-linejoin: round;
   }
   .err {
-    color: #ff6b6b;
+    color: var(--red);
     font-size: 12px;
   }
   button:focus-visible {
-    outline: 2px solid #38c8f0;
+    outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
 </style>

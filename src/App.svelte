@@ -597,9 +597,6 @@
 
   .frame {
     /* Shared by the pill, the card and the hide button, which sits outside both. */
-    --border: #283240;
-    --text: #e6edf5;
-    --muted: #8fa0b3;
     position: relative;
     display: inline-block;
     /* Room below for the hide button, 14 px clear of the pill. */
@@ -658,7 +655,7 @@
     inset: 0;
     border: 1px solid var(--border);
     border-radius: 16px;
-    background: linear-gradient(180deg, #1b222c, #151a21);
+    background: var(--glass);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.06),
       0 4px 14px rgba(0, 0, 0, 0.35);
@@ -669,19 +666,19 @@
   }
   .thinking,
   .compacting {
-    --c: #38c8f0;
+    --c: var(--accent);
   }
   .running {
-    --c: #a08cff;
+    --c: var(--violet);
   }
   .waiting {
-    --c: #f2b544;
+    --c: var(--amber);
   }
   .done {
-    --c: #5ccb8a;
+    --c: var(--green);
   }
   .over {
-    --c: #ff6b6b;
+    --c: var(--red);
   }
 
   /* Alert: the border lights in its color, the message unfolds, and (with
@@ -738,7 +735,7 @@
   }
   .pill.ready,
   .pill.idle {
-    --glow: #38c8f0;
+    --glow: var(--accent);
   }
   .ready .lbl,
   .idle .lbl {
@@ -770,13 +767,13 @@
   .meter i {
     display: block;
     height: 100%;
-    background: #38c8f0;
+    background: var(--accent);
   }
   .meter.warn i {
-    background: #f2b544;
+    background: var(--amber);
   }
   .meter.high i {
-    background: #ff6b6b;
+    background: var(--red);
   }
 
   /* Hover card: the pill stays as its header; a surface grows from the
@@ -785,7 +782,6 @@
     opacity: 0;
   }
   .card {
-    --dim: #5d6b7c;
     position: absolute;
     z-index: 0;
     top: 4px;
@@ -808,7 +804,7 @@
     box-sizing: border-box;
     border: 1px solid var(--border);
     border-radius: 16px;
-    background: linear-gradient(180deg, #1b222c, #151a21);
+    background: var(--glass);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.06),
       0 4px 14px rgba(0, 0, 0, 0.35);
@@ -924,13 +920,13 @@
     display: block;
     height: 100%;
     border-radius: 3px;
-    background: #38c8f0;
+    background: var(--accent);
   }
   .bar.warn i {
-    background: #f2b544;
+    background: var(--amber);
   }
   .bar.high i {
-    background: #ff6b6b;
+    background: var(--red);
   }
   .line {
     display: flex;
@@ -972,7 +968,7 @@
     min-width: 0;
     padding: 7px 8px;
     border-radius: 9px;
-    background: #1d2530;
+    background: var(--raised);
   }
   .tile .K {
     margin: 0;
@@ -1076,7 +1072,7 @@
     /* Lighter than the pill's edge: alone below it, it must stand out on dark apps. */
     border: 1px solid #34404f;
     border-radius: 50%;
-    background: linear-gradient(180deg, #1b222c, #151a21);
+    background: var(--glass);
     /* Small enough to end inside the window's bottom edge. */
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.06),
@@ -1139,7 +1135,7 @@
     margin-left: 4px;
   }
   .more.alert {
-    background: #f2b544;
+    background: var(--amber);
     color: #10141a;
   }
 
