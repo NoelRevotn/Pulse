@@ -19,8 +19,17 @@ use tauri::{
 
 /// Where the pill was left, in `~/.pulse`.
 const PLACE_FILE: &str = "bar.json";
-/// Gap between the top of the screen's work area and the pill, logical px.
-const TOP_GAP: f64 = 4.0; // plus the 4 px frame above the pill: 8 px
+/// The pill's distance from the work area's edges, logical px: where it
+/// starts (top center) and where its snap points are. Clear of browser tabs.
+const PILL_MARGIN: f64 = 48.0;
+/// A drop this close to a snap point (pill top center to point) snaps to it;
+/// anywhere else the pill stays where it was dropped. Logical px.
+const SNAP_RADIUS: f64 = 32.0;
+/// The window's frame around the pill (`.frame` in App.svelte), logical px.
+const FRAME_TOP: f64 = 4.0;
+const FRAME_SIDE: f64 = 12.0;
+const FRAME_BOTTOM: f64 = 34.0;
+const PILL_HEIGHT: f64 = 32.0;
 /// Writes wait for the drag to settle.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 /// With no active session, the bar closes after this long.
@@ -77,9 +86,45 @@ fn initial_place(
         Some(p) => (p.cx, p.y),
         None => (
             primary.x + primary.w / 2,
-            primary.y + (TOP_GAP * scale).round() as i32,
+            primary.y + ((PILL_MARGIN - FRAME_TOP) * scale).round() as i32,
         ),
     }
+}
+
+/// The snap point nearest to a dropped window (`cx`, `y`: its top center),
+/// if within `SNAP_RADIUS`: the pill's top center at 48 px in from the top
+/// or bottom edge, at the left, center or right. `width` is the window's.
+fn snap(cx: i32, y: i32, area: Area, width: i32, scale: f64) -> Option<(i32, i32)> {
+    let px = |v: f64| (v * scale).round() as i32;
+    let pill_w = width - px(2.0 * FRAME_SIDE);
+    let m = px(PILL_MARGIN);
+    let xs = [
+        area.x + m + pill_w / 2,
+        area.x + area.w / 2,
+        area.x + area.w - m - pill_w / 2,
+    ];
+    let ys = [
+        area.y + m - px(FRAME_TOP),
+        area.y + area.h - m - px(PILL_HEIGHT) - px(FRAME_TOP),
+    ];
+    ys.iter()
+        .flat_map(|&sy| xs.iter().map(move |&sx| (sx, sy)))
+        .map(|(sx, sy)| (f64::from(sx - cx).hypot(f64::from(sy - y)), (sx, sy)))
+        .filter(|(d, _)| *d <= SNAP_RADIUS * scale)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, p)| p)
+}
+
+/// Whether the card should open upward: the pill is in the lower half of
+/// its screen, where a card growing down would leave the screen.
+#[tauri::command]
+pub fn card_up(window: WebviewWindow) -> bool {
+    let (Ok(pos), Ok(Some(m))) = (window.outer_position(), window.current_monitor()) else {
+        return false;
+    };
+    let area = m.work_area();
+    pos.y < area.position.y + area.size.height as i32
+        && pos.y > area.position.y + area.size.height as i32 / 2
 }
 
 /// Open sessions, the one that most needs the user first.
@@ -90,9 +135,10 @@ pub fn sessions() -> Vec<Shown> {
         .unwrap_or_default()
 }
 
-/// Resizes the window to the pill (logical px), keeping its top center.
+/// Resizes the window to the pill (logical px), keeping its top center, or
+/// its bottom center while the card opens upward (`up`).
 #[tauri::command]
-pub fn fit(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+pub fn fit(window: WebviewWindow, width: f64, height: f64, up: bool) -> Result<(), String> {
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let (pos, size) = (
         window.outer_position().map_err(|e| e.to_string())?,
@@ -106,8 +152,13 @@ pub fn fit(window: WebviewWindow, width: f64, height: f64) -> Result<(), String>
         return Ok(());
     }
     let cx = pos.x + size.width as i32 / 2;
+    let y = if up {
+        pos.y + size.height as i32 - new.height as i32
+    } else {
+        pos.y
+    };
     window.set_size(new).map_err(|e| e.to_string())?;
-    move_to(&window, cx - new.width as i32 / 2, pos.y).map_err(|e| e.to_string())
+    move_to(&window, cx - new.width as i32 / 2, y).map_err(|e| e.to_string())
 }
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
@@ -161,13 +212,25 @@ fn place(window: &WebviewWindow, pulse_dir: &Path) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Saves the pill's place after it is dragged, once the drag settles.
+/// Saves the pill's place after it is dragged, once the drag settles,
+/// snapping it to a nearby snap point first.
 fn remember_place(window: &WebviewWindow, file: PathBuf) {
     let (tx, rx) = mpsc::channel::<Place>();
+    let win = window.clone();
     std::thread::spawn(move || {
         while let Ok(mut place) = rx.recv() {
-            while let Ok(newer) = rx.recv_timeout(SAVE_AFTER) {
-                place = newer;
+            // Settled and released: a pause mid-drag is not a drop.
+            loop {
+                while let Ok(newer) = rx.recv_timeout(SAVE_AFTER) {
+                    place = newer;
+                }
+                if !mouse_held() {
+                    break;
+                }
+            }
+            if let Some((cx, y)) = snapped(&win, &place) {
+                place.cx = cx;
+                place.y = y;
             }
             if let Ok(bytes) = serde_json::to_vec_pretty(&place) {
                 let _ = state::write_atomic(&file, &bytes);
@@ -180,6 +243,12 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
             if state::now_ms() < OWN_MOVE_UNTIL.load(Ordering::Relaxed) {
                 return;
             }
+            // shortcut: a drag with the card open is not saved (the window's
+            // top is not the pill's when the card opens upward); save it from
+            // the page if people drag by the card.
+            if !collapsed(&w) {
+                return;
+            }
             let width = w.outer_size().map_or(0, |s| s.width as i32);
             let monitor = w.current_monitor().ok().flatten();
             let _ = tx.send(Place {
@@ -189,6 +258,48 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
             });
         }
     });
+}
+
+/// The window is just the pill and its frame (no card).
+fn collapsed(window: &WebviewWindow) -> bool {
+    let (Ok(size), Ok(scale)) = (window.outer_size(), window.scale_factor()) else {
+        return false;
+    };
+    let height = (FRAME_TOP + PILL_HEIGHT + FRAME_BOTTOM) * scale;
+    f64::from(size.height) <= height.ceil() + 1.0
+}
+
+/// Moves a dropped pill onto a snap point near it, if any; returns where.
+fn snapped(window: &WebviewWindow, place: &Place) -> Option<(i32, i32)> {
+    let m = window.current_monitor().ok()??;
+    let (p, s) = (m.work_area().position, m.work_area().size);
+    let area = Area {
+        x: p.x,
+        y: p.y,
+        w: s.width as i32,
+        h: s.height as i32,
+    };
+    let width = window.outer_size().ok()?.width as i32;
+    let (cx, y) = snap(place.cx, place.y, area, width, m.scale_factor())?;
+    move_to(window, cx - width / 2, y).ok()?;
+    Some((cx, y))
+}
+
+/// A mouse button is down (the drag is still going on).
+#[cfg(windows)]
+fn mouse_held() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    // Physical buttons: left or right, so swapped buttons count too.
+    unsafe { GetAsyncKeyState(0x01) < 0 || GetAsyncKeyState(0x02) < 0 }
+}
+/// shortcut: no button check off Windows, so a pause of `SAVE_AFTER` mid-drag
+/// counts as a drop there; add one (CGEventSource / X11) if that bites.
+#[cfg(not(windows))]
+fn mouse_held() -> bool {
+    false
 }
 
 /// When the bar should close: `idle_since` is when the last active session
@@ -296,13 +407,37 @@ mod tests {
         };
         assert_eq!(initial_place(Some(&left), &screens, MAIN, 1.5), (-960, 300));
         // First run, or the screen is gone: top center of the primary screen.
-        assert_eq!(initial_place(None, &screens, MAIN, 1.5), (1280, 6));
+        assert_eq!(initial_place(None, &screens, MAIN, 1.5), (1280, 66));
         assert_eq!(
             initial_place(Some(&left), &screens[1..], MAIN, 1.0),
-            (1280, 4)
+            (1280, 44)
         );
         // Same name but the point is off it (resolution changed).
         let off = Place { y: 5000, ..left };
-        assert_eq!(initial_place(Some(&off), &screens, MAIN, 1.0), (1280, 4));
+        assert_eq!(initial_place(Some(&off), &screens, MAIN, 1.0), (1280, 44));
+    }
+
+    #[test]
+    fn a_drop_snaps_only_right_by_a_point() {
+        // A 324 px window: a 300 px pill. Top right point: pill right edge 48
+        // px in, so its top center is at 2560 - 48 - 150, window top at 44.
+        let top_right = (2560 - 48 - 150, 44);
+        assert_eq!(snap(2362, 44, MAIN, 324, 1.0), Some(top_right));
+        // Within 32 px snaps; 33 px away stays put.
+        assert_eq!(snap(2362 - 32, 44, MAIN, 324, 1.0), Some(top_right));
+        assert_eq!(snap(2362 - 33, 44, MAIN, 324, 1.0), None);
+        assert_eq!(snap(2362 - 20, 44 + 20, MAIN, 324, 1.0), Some(top_right));
+        // Bottom center: pill bottom 48 px above the work area's bottom.
+        assert_eq!(
+            snap(1270, 1300, MAIN, 324, 1.0),
+            Some((1280, 1400 - 48 - 32 - 4))
+        );
+        // The middle of the screen has no point.
+        assert_eq!(snap(1280, 700, MAIN, 324, 1.0), None);
+        // A screen left of the primary one, at 150 %.
+        let pill = (324.0 * 1.5) as i32;
+        let left_top = (-1920 + 72 + (pill - 36) / 2, 66);
+        assert_eq!(snap(left_top.0 + 40, 66, LEFT, pill, 1.5), Some(left_top));
+        assert_eq!(snap(left_top.0 + 49, 66, LEFT, pill, 1.5), None);
     }
 }

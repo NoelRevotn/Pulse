@@ -199,6 +199,8 @@
   let open = $state(false)
   let unfolded = $state(false)
   let hoverTimer: ReturnType<typeof setTimeout> | undefined
+  /** The card opens upward: the pill is in the lower half of its screen. */
+  let cardUp = $state(false)
   let pillWidth = $state(0)
   let bodyHeight = $state(0)
   const cardWidth = $derived(Math.max(CARD_MIN_WIDTH, pillWidth))
@@ -219,8 +221,14 @@
     hoverTimer = setTimeout(() => {
       // Never mid-drag: the window would resize while the OS moves it.
       if (!top || top.inactive || leaving || press) return
-      open = true
-      requestAnimationFrame(() => requestAnimationFrame(() => (unfolded = open)))
+      invoke<boolean>('card_up')
+        .catch(() => false)
+        .then((u) => {
+          if (!hovering || open) return // left while asking
+          cardUp = u
+          open = true
+          requestAnimationFrame(() => requestAnimationFrame(() => (unfolded = open)))
+        })
     }, OPEN_AFTER_MS)
   }
   function hoverOut() {
@@ -317,7 +325,7 @@
     // The window is as big as the pill, so it never covers anything else.
     const fit = new ResizeObserver(() => {
       const r = frame.getBoundingClientRect()
-      invoke('fit', { width: Math.ceil(r.width), height: Math.ceil(r.height) })
+      invoke('fit', { width: Math.ceil(r.width), height: Math.ceil(r.height), up: cardUp })
     })
     fit.observe(frame)
     return () => {
@@ -343,6 +351,7 @@
   onwheel={wheel}
   ondblclick={() => (pinned = null)}
   class:open
+  class:up={cardUp}
   style:min-width={open ? `${cardWidth}px` : null}
   style:min-height={open ? `${cardHeight}px` : null}
 >
@@ -594,6 +603,26 @@
   }
   .frame.open {
     padding-bottom: 16px;
+  }
+  /* Card upward: the window keeps its bottom (fit), so the pill keeps the
+     same distance from it and the card grows above. */
+  .frame.open.up {
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    padding: 16px 12px 34px;
+  }
+  .up .card {
+    top: auto;
+    bottom: 34px;
+  }
+  .up .card .surf {
+    top: auto;
+    bottom: 0;
+  }
+  .up .card .body {
+    top: 0;
   }
 
   .pill {
