@@ -203,13 +203,19 @@
   let bodyHeight = $state(0)
   const cardWidth = $derived(Math.max(CARD_MIN_WIDTH, pillWidth))
   const cardHeight = $derived(32 + bodyHeight)
+  let hovering = false
+  /** Between the fold's start and the card's close. */
+  let folding = false
   function hoverIn() {
+    hovering = true
+    // Already folding: let it close; resting on the pill opens it again.
+    if (folding) return
     clearTimeout(hoverTimer)
-    // Back while folding: unfold again at once.
-    if (open) {
-      unfolded = true
-      return
-    }
+    // Back within the grace period (a slip): it stays open.
+    if (open) return
+    armOpen()
+  }
+  function armOpen() {
     hoverTimer = setTimeout(() => {
       // Never mid-drag: the window would resize while the OS moves it.
       if (!top || top.inactive || leaving || press) return
@@ -218,11 +224,18 @@
     }, OPEN_AFTER_MS)
   }
   function hoverOut() {
+    hovering = false
+    if (folding) return
     clearTimeout(hoverTimer)
     if (!open) return
     hoverTimer = setTimeout(() => {
       unfolded = false
-      hoverTimer = setTimeout(() => (open = false), FOLD_MS)
+      folding = true
+      hoverTimer = setTimeout(() => {
+        open = false
+        folding = false
+        if (hovering) armOpen()
+      }, FOLD_MS)
     }, CLOSE_AFTER_MS)
   }
   // Nothing to show any more, or the bar is going away: no card.
@@ -231,7 +244,11 @@
       clearTimeout(hoverTimer)
       if (!open) return
       unfolded = false
-      hoverTimer = setTimeout(() => (open = false), FOLD_MS)
+      folding = true
+      hoverTimer = setTimeout(() => {
+        open = false
+        folding = false
+      }, FOLD_MS)
     }
   })
 
