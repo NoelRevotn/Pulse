@@ -17,9 +17,13 @@ pub mod theme;
 /// Starts the desktop app (the bar).
 pub fn run() {
     // One bar at a time: a second one exits before opening a window.
-    let Some(_lock) = state::pulse_dir().and_then(|d| app::launch::lock(&d)) else {
+    let Some(dir) = state::pulse_dir() else {
         return;
     };
+    let Some(_lock) = app::launch::lock(&dir) else {
+        return;
+    };
+    app::launch::write_pid(&dir);
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             app::sessions,
@@ -35,6 +39,12 @@ pub fn run() {
             app::reset_position
         ])
         .setup(app::setup)
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running the Pulse app");
+}
+
+/// The app's config and pages. Made in one place, so they are embedded once
+/// for the bar and the setup window both.
+pub(crate) fn context() -> tauri::Context {
+    tauri::generate_context!()
 }

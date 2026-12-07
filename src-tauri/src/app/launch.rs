@@ -10,18 +10,26 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 const LOCK_FILE: &str = "bar.lock";
+/// The running bar's process id, so uninstall can close it. Apart from the
+/// lock: a locked file cannot be read on Windows.
+const PID_FILE: &str = "bar.pid";
 /// Set by tests that run the hooks: they must not open a window.
 const NO_BAR_ENV: &str = "PULSE_NO_BAR";
 
 /// Takes the bar's lock; `None` if another bar holds it (or it cannot be
 /// opened). Keep the file alive as long as the bar runs.
 pub fn lock(pulse_dir: &Path) -> Option<File> {
+    lock_file(pulse_dir, LOCK_FILE)
+}
+
+/// An exclusive lock on `name` in `dir`, held while the file lives.
+pub fn lock_file(pulse_dir: &Path, name: &str) -> Option<File> {
     std::fs::create_dir_all(pulse_dir).ok()?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(pulse_dir.join(LOCK_FILE))
+        .open(pulse_dir.join(name))
         .ok()?;
     file.try_lock().ok()?;
     Some(file)
@@ -42,8 +50,79 @@ pub fn ensure_running(pulse_dir: &Path) {
     }
 }
 
+/// Called by the bar once it holds the lock.
+pub fn write_pid(pulse_dir: &Path) {
+    let _ = std::fs::write(pulse_dir.join(PID_FILE), std::process::id().to_string());
+}
+
+/// Closes a running bar (uninstall). Waits up to 3 s for it to go.
+pub fn stop_bar(pulse_dir: &Path) {
+    if lock(pulse_dir).is_some() {
+        return; // none running
+    }
+    let Some(pid) = std::fs::read_to_string(pulse_dir.join(PID_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    else {
+        return;
+    };
+    // The file may be stale (a bar from before it existed, or a reused id):
+    // only a process that is Pulse is closed.
+    if !is_pulse(pid) {
+        return;
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/F"])
+            .creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("kill");
+        c.arg(pid.to_string());
+        c
+    };
+    let _ = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status();
+    for _ in 0..30 {
+        if lock(pulse_dir).is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// True if process `pid` runs a program named pulse.
+fn is_pulse(pid: u32) -> bool {
+    #[cfg(windows)]
+    let out = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    };
+    #[cfg(unix)]
+    let out = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output();
+    out.is_ok_and(|o| {
+        let text = String::from_utf8_lossy(&o.stdout).to_ascii_lowercase();
+        // CSV: "pulse.exe","1234",...; ps: /path/to/pulse
+        text.starts_with("\"pulse.exe\"")
+            || text.trim_end().ends_with("/pulse")
+            || text.trim() == "pulse"
+    })
+}
+
 fn spawn_detached(exe: &Path) -> std::io::Result<()> {
     let mut cmd = Command::new(exe);
+    // The bar itself; with no argument, an unset-up Pulse opens setup instead.
+    cmd.arg("--bar");
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
