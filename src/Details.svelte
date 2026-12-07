@@ -73,21 +73,22 @@
     void section
     groups = groupEls().map((g) => g.dataset.g!)
     inView = 0
+    room()
   })
-  // A click lights its group even when the pane cannot scroll that far.
-  let held = 0
+  // Room after the last group, so every group can scroll up to the top: each
+  // one is lit in turn, and a jump puts it at the top.
+  function room() {
+    const last = groupEls().at(-1)
+    if (!pane || !last) return
+    pane.style.paddingBottom = `${Math.max(20, pane.clientHeight - last.offsetHeight - 20)}px`
+  }
+  // The group whose title has reached the top.
   function spy() {
-    if (!pane || Date.now() < held) return
+    if (!pane) return
     const top = pane.getBoundingClientRect().top
-    const atEnd = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2
-    const els = groupEls()
-    inView = atEnd ? els.length - 1 : Math.max(0, els.findLastIndex((g) => g.getBoundingClientRect().top - top <= pane!.clientHeight / 3))
+    inView = Math.max(0, groupEls().findLastIndex((g) => g.getBoundingClientRect().top - top <= 24))
   }
-  function jump(i: number) {
-    inView = i
-    held = Date.now() + 800
-    groupEls()[i]?.scrollIntoView({ block: 'start', behavior: motion ? 'smooth' : 'auto' })
-  }
+  const jump = (i: number) => groupEls()[i]?.scrollIntoView({ block: 'start', behavior: motion ? 'smooth' : 'auto' })
 
   async function reveal(what: 'transcript' | 'folder') {
     if (!selected) return
@@ -142,6 +143,8 @@
 {#snippet status(s: Session)}
   <span class="stat {s.inactive ? 'idle' : s.status}">{@render ring()}{label(s)}</span>
 {/snippet}
+
+<svelte:window onresize={room} />
 
 <main>
   <nav>
