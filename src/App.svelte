@@ -46,6 +46,23 @@
   type Alert = { id: number; kind: AlertKind; label: string; msg: string }
   let alert: Alert | null = $state(null)
   let alertTimer: ReturnType<typeof setTimeout> | undefined
+  /** The alert folding away, then the figures unfolding back (CSS). */
+  let ending = $state(false)
+  let returning = $state(false)
+  /** Ends the alert: at once (`fold` false) or with its exit animation. */
+  function endAlert(fold: boolean) {
+    clearTimeout(alertTimer)
+    ending = returning = false
+    // With reduced motion there is nothing to wait for: it goes at once.
+    if (!fold || matchMedia('(prefers-reduced-motion: reduce)').matches) return void (alert = null)
+    ending = true
+    alertTimer = setTimeout(() => {
+      alert = null
+      ending = false
+      returning = true
+      alertTimer = setTimeout(() => (returning = false), 500)
+    }, 300)
+  }
   /** What each session looked like at the last update, to see what changed. */
   const seen = new Map<string, { status: Status }>()
   const RANK: Record<AlertKind, number> = { waiting: 0, over: 1, done: 2 }
@@ -113,9 +130,9 @@
       }
     sessions = list
     if (next) {
-      clearTimeout(alertTimer)
+      endAlert(false)
       alert = { ...(next as Omit<Alert, 'id'>), id: (alert?.id ?? 0) + 1 }
-      alertTimer = setTimeout(() => (alert = null), ALERT_MS)
+      alertTimer = setTimeout(() => endAlert(true), ALERT_MS)
       if (!leaving) chime(settings.sound, alert.kind)
     }
   }
@@ -362,13 +379,13 @@
       )
     const unlistenClose = listen('closing', () => {
       leaving = true
-      alert = null
+      endAlert(false)
     })
     // Hidden (button, shortcut, fullscreen app) and shown again: same exit
     // and entrance as closing and opening.
     const unlistenHide = listen('hiding', () => {
       leaving = true
-      alert = null
+      endAlert(false)
     })
     const unlistenShow = listen('showing', () => {
       leaving = false
@@ -442,7 +459,9 @@
     class:entered
     class:leaving
     class:open
-    class:alerting={alert != null}
+    class:alerting={alert != null && !ending}
+    class:ending
+    class:returning
     bind:offsetWidth={pillWidth}
     onmouseenter={hoverIn}
     onmouseleave={hoverOut}
@@ -474,6 +493,7 @@
     {/if}
     {#if top}
       {#if !alert}
+      <span class="stats">
       {#if !top.inactive && WORKING.includes(top.status) && since}
         <span class="muted mono">{elapsed(now - since)}</span>
       {/if}
@@ -499,6 +519,7 @@
         <span class="div" aria-hidden="true"></span>
         <span class="muted mono">{usd(top)}{top.limits ? ' API' : ''}</span>
       {/if}
+      </span>
       {/if}
       {#if sessions.length > 1}
         <button
@@ -746,10 +767,14 @@
     box-shadow:
       inset 0 1px 0 var(--edge-color),
       0 4px 14px var(--shade);
-    transition: border-color 0.15s;
+    /* Also when an alert ends, so its glow fades rather than snaps off. */
+    transition:
+      border-color 0.3s,
+      box-shadow 0.3s;
   }
   .pill:hover::before {
     border-color: var(--strong);
+    transition: border-color 0.15s;
   }
   .thinking,
   .compacting {
@@ -775,10 +800,7 @@
     box-shadow:
       inset 0 1px 0 var(--edge-color),
       0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent),
-      0 0 12px color-mix(in srgb, var(--c) 50%, transparent);
-    transition:
-      border-color 0.3s,
-      box-shadow 0.3s;
+      0 0 10px color-mix(in srgb, var(--c) 50%, transparent);
   }
   .msg {
     display: inline-block;
@@ -861,6 +883,17 @@
   }
   .meter.high i {
     background: var(--fill-red);
+  }
+  /* The figures: laid out as the pill's own items, but one box to unfold
+     while coming back after an alert. */
+  .stats {
+    display: contents;
+  }
+  .pill.returning .stats {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    overflow: hidden;
   }
 
   /* Hover card: the pill stays as its header; a surface grows from the
@@ -1287,6 +1320,16 @@
     .pill.leaving > :not(.seed) {
       animation: content-out 0.6s linear both;
     }
+    /* An alert going, the other way round: its glow fades (::before's
+       transition), the message folds, then the figures unfold. */
+    .pill.ending .msg {
+      animation: unsay 0.3s ease-in both;
+    }
+    .pill.returning .stats {
+      animation:
+        say 0.5s cubic-bezier(0.3, 0.8, 0.3, 1) both,
+        fade-in 0.2s linear both;
+    }
     .pill.entered.alerting:not(.leaving) {
       animation:
         pop 0.9s linear both,
@@ -1420,15 +1463,26 @@
     }
   }
 
+  @keyframes unsay {
+    from {
+      max-width: 320px;
+      opacity: 1;
+    }
+    to {
+      max-width: 0;
+      opacity: 0;
+    }
+  }
+  /* Small enough that a wide pill and its glow stay inside the frame. */
   @keyframes beat {
     14% {
-      transform: scale(1.09);
+      transform: scale(1.04);
     }
     28% {
       transform: none;
     }
     42% {
-      transform: scale(1.05);
+      transform: scale(1.02);
     }
     70%,
     100% {
