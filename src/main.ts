@@ -5,7 +5,8 @@ import { followTheme } from './lib/theme'
 import '@fontsource/inter/latin-500.css'
 import '@fontsource/inter/latin-600.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
-// The other pairs in Settings › Look: loaded only when picked.
+// The other pairs in Settings › Look: all bundled, but a window only reads
+// the files of the fonts it uses.
 import '@fontsource/geist-sans/latin-500.css'
 import '@fontsource/geist-sans/latin-600.css'
 import '@fontsource/geist-mono/latin-500.css'

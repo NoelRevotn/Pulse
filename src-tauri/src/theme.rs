@@ -137,6 +137,19 @@ mod tests {
                     );
                 }
             }
+            // The amber button's label (text: 4.5:1), and bars and zones
+            // (graphics: 3:1) on what they are drawn on.
+            let contrast = |a: &str, b: &str| {
+                let (a, b) = (luminance(&c[a]), luminance(&c[b]));
+                (a.max(b) + 0.05) / (a.min(b) + 0.05)
+            };
+            assert!(contrast("on-amber", "fill-amber") >= 4.5);
+            for fill in ["accent", "fill-green", "fill-amber", "fill-red"] {
+                for bg in ["bg", "surface", "raised"] {
+                    let ratio = contrast(fill, bg);
+                    assert!(ratio >= 3.0, "{fill} on {bg} is {ratio:.2}");
+                }
+            }
         }
     }
 
