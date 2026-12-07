@@ -1,20 +1,40 @@
-/* Pulse's colors, shared by the bar, its card, Details and Settings. Defined
-   once here, so the windows match; a theme only needs to swap these. */
+/* Pulse's colors, shared by the bar, its card, Details and Settings: the dark
+   theme, used until the chosen theme arrives from Rust (src-tauri/themes,
+   copied to ~/.pulse/themes). Keep in step with dark.json: a test checks it. */
 :root {
   --bg: #12171d;
   --side: #151a21;
   --surface: #1b222c;
-  /* The pill's material: a soft gradient with a light top edge. */
-  --glass: linear-gradient(180deg, #1b222c, #151a21);
-  --edge: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --glass-top: #1b222c;
+  --glass-bottom: #151a21;
+  --edge-color: rgba(255, 255, 255, 0.06);
+  --shade: rgba(0, 0, 0, 0.35);
+  --shade-strong: rgba(0, 0, 0, 0.5);
   --raised: #1d2530;
   --border: #283240;
+  --strong: #34404f;
+  --stronger: #4a5768;
+  --line: #ffffff0d;
+  --hover: #ffffff0a;
+  --track: #ffffff14;
+  --desk: #0b0f15;
   --text: #e6edf5;
   --muted: #8fa0b3;
   --dim: #5d6b7c;
+  --grey: #8494a6;
   --accent: #38c8f0;
   --violet: #a08cff;
   --amber: #f2b544;
   --green: #5ccb8a;
   --red: #ff6b6b;
+  --fill-green: #5ccb8a;
+  --fill-amber: #f2b544;
+  --fill-red: #ff6b6b;
+  --on-amber: #10141a;
+  /* Built from the colors above. */
+  --glass: linear-gradient(180deg, var(--glass-top), var(--glass-bottom));
+  --edge: inset 0 1px 0 var(--edge-color);
+  --scheme: dark;
+  /* Lightness of the sessions' identity colors. */
+  --id-l: 68%;
 }

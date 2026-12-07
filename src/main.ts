@@ -1,5 +1,6 @@
 import { mount } from 'svelte'
 import './lib/tokens.css'
+import { followTheme } from './lib/theme'
 // The brand's fonts, bundled: latin subset, the weights the UI uses (500 text, 600 status).
 import '@fontsource/inter/latin-500.css'
 import '@fontsource/inter/latin-600.css'
@@ -8,6 +9,8 @@ import '@fontsource/jetbrains-mono/latin-500.css'
 // One page, three windows: the bar, Details (?view=details) and the snap
 // point placeholder (?view=ghost). Loaded apart,
 // so each window gets only its own global styles.
+followTheme()
+
 const name = new URLSearchParams(location.search).get('view')
 const view =
   name === 'details'

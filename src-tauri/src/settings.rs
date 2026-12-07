@@ -12,6 +12,7 @@ const FILE: &str = "settings.json";
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    pub theme: ThemeMode,
     pub cost: CostMode,
     pub text_size: TextSize,
     pub card_layout: CardLayout,
@@ -30,6 +31,15 @@ pub struct Settings {
     pub inactive_after_min: u32,
     /// Shows or hides the bar, as `global-hotkey` reads it ("Ctrl+Alt+P").
     pub shortcut: String,
+}
+
+/// Dark always, or follow the system's light or dark mode.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    System,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -100,6 +110,7 @@ pub fn default_shortcut() -> String {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            theme: ThemeMode::default(),
             cost: CostMode::default(),
             text_size: TextSize::default(),
             card_layout: CardLayout::default(),
@@ -249,6 +260,7 @@ mod tests {
     #[test]
     fn they_round_trip() {
         let s = Settings {
+            theme: ThemeMode::System,
             cost: CostMode::Hidden,
             card_layout: CardLayout::TilesFirst,
             text_size: TextSize::Large,

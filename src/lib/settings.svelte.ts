@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event'
 
 export type Sound = 'chord' | 'soft' | 'low' | 'off'
 export type Settings = {
+  theme: 'dark' | 'system'
   cost: 'limit_pct' | 'usd' | 'hidden'
   text_size: 'small' | 'normal' | 'large'
   card_layout: 'sections' | 'bars' | 'tiles_first'
@@ -24,6 +25,7 @@ const MAC = navigator.userAgent.includes('Mac')
 
 /** Until Rust answers: the same defaults as there. */
 export const settings: Settings = $state({
+  theme: 'dark',
   cost: 'limit_pct',
   text_size: 'normal',
   card_layout: 'sections',

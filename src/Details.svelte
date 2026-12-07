@@ -31,7 +31,7 @@
   function hue(id: string): string {
     let h = 0
     for (const c of id) h = (h * 31 + c.charCodeAt(0)) % 360
-    return `hsl(${h} 70% 68%)`
+    return `hsl(${h} 70% var(--id-l, 68%))`
   }
   const name = (s: Session) =>
     s.project ?? s.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? s.session_id.slice(0, 8)
@@ -302,9 +302,9 @@
           {#if t}
             {@const ctx = t.in + t.cache_read + t.cache_write}
             {@const parts = [
-              ['Cache read', t.cache_read, '#38c8f0'],
-              ['Cache written', t.cache_write, '#a08cff'],
-              ['Input', t.in, '#5ccb8a'],
+              ['Cache read', t.cache_read, 'var(--accent)'],
+              ['Cache written', t.cache_write, 'var(--violet)'],
+              ['Input', t.in, 'var(--fill-green)'],
             ] as const}
             <span class="bar stack" aria-hidden="true">
               {#each parts as [, v, c] (c)}<i style="width: {ctx ? (v / ctx) * 100 : 0}%; background: {c}"></i>{/each}
@@ -342,7 +342,7 @@
 <style>
   :global(html) {
     /* Dark scrollbars and native controls. */
-    color-scheme: dark;
+    color-scheme: var(--scheme, dark);
   }
   :global(html, body) {
     height: 100%;
@@ -402,7 +402,7 @@
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--h) 22%, transparent);
   }
   .stat {
-    --c: #8494a6;
+    --c: var(--grey);
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -467,7 +467,7 @@
     cursor: pointer;
   }
   .back:hover {
-    background: #ffffff0a;
+    background: var(--hover);
     color: var(--text);
   }
   .sk {
@@ -521,7 +521,7 @@
     gap: 3px;
     margin-top: auto;
     padding: 12px 16px 14px;
-    border-top: 1px solid #ffffff0d;
+    border-top: 1px solid var(--line);
   }
   .logo {
     display: flex;
@@ -724,10 +724,10 @@
     background: var(--accent);
   }
   .bar.warn i {
-    background: var(--amber);
+    background: var(--fill-amber);
   }
   .bar.high i {
-    background: var(--red);
+    background: var(--fill-red);
   }
   .bar.stack {
     height: 8px;
@@ -790,7 +790,7 @@
   }
   .tl li.now .dot {
     background: var(--violet);
-    box-shadow: 0 0 0 3px rgba(160, 140, 255, 0.2);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--violet) 20%, transparent);
   }
   .what {
     min-width: 0;
@@ -840,7 +840,7 @@
     cursor: pointer;
   }
   .btn:hover:not(:disabled) {
-    border-color: #3a4758;
+    border-color: var(--stronger);
   }
   .btn:disabled {
     color: var(--dim);

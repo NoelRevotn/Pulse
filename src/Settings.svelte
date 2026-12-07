@@ -110,9 +110,9 @@
       <span>%</span>
     </div>
     <div class="zones" class:bad={pairError === p} aria-hidden="true">
-      <i style:width="{Math.min(warn, 100)}%" style:background="var(--green)"></i>
-      <i style:width="{Math.max(0, Math.min(high, 100) - warn)}%" style:background="var(--amber)"></i>
-      <i style:width="{Math.max(0, 100 - high)}%" style:background="var(--red)"></i>
+      <i style:width="{Math.min(warn, 100)}%" style:background="var(--fill-green)"></i>
+      <i style:width="{Math.max(0, Math.min(high, 100) - warn)}%" style:background="var(--fill-amber)"></i>
+      <i style:width="{Math.max(0, 100 - high)}%" style:background="var(--fill-red)"></i>
     </div>
     {#if pairError === p}<span class="bad-text">Whole numbers, amber below red.</span>{/if}
   </div>
@@ -122,6 +122,28 @@
 <p class="sub">{SECTIONS[section][1]}</p>
 
 {#if section === 'bar'}
+  <div class="group" data-g="Look">
+    <div class="gh"><span class="K">Look</span><span class="gd">All windows.</span></div>
+    <div class="row">
+      <div><div class="t">Theme</div><div class="d">System follows your system's light or dark mode.</div></div>
+      <Seg
+        label="Theme"
+        value={settings.theme}
+        options={[['dark', 'Dark'], ['system', 'System']]}
+        onpick={(v) => set({ theme: v })}
+      />
+    </div>
+    <div class="row">
+      <div><div class="t">Text size</div><div class="d">The pill and its card.</div></div>
+      <Seg
+        label="Text size"
+        value={settings.text_size}
+        options={[['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']]}
+        onpick={(v) => set({ text_size: v })}
+      />
+    </div>
+  </div>
+
   <div class="group" data-g="Pill">
     <div class="gh"><span class="K">Pill</span><span class="gd">Always on screen.</span></div>
     <div class="row">
@@ -134,15 +156,6 @@
         value={settings.cost}
         options={[['limit_pct', 'Limits %'], ['usd', 'USD'], ['hidden', 'Hidden']]}
         onpick={(v) => set({ cost: v })}
-      />
-    </div>
-    <div class="row">
-      <div><div class="t">Text size</div><div class="d">The pill and its card.</div></div>
-      <Seg
-        label="Text size"
-        value={settings.text_size}
-        options={[['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']]}
-        onpick={(v) => set({ text_size: v })}
       />
     </div>
   </div>
@@ -358,7 +371,7 @@
     padding: 10px 0;
   }
   .row + .row {
-    border-top: 1px solid #ffffff0a;
+    border-top: 1px solid var(--line);
   }
   .row.col {
     display: block;
@@ -382,7 +395,7 @@
     padding: 5px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: #ffffff08;
+    background: var(--hover);
     font-size: 12.5px;
     cursor: pointer;
   }
@@ -412,7 +425,7 @@
     height: 20px;
     border: 0;
     border-radius: 10px;
-    background: #2a3442;
+    background: var(--strong);
     cursor: pointer;
     transition: background 0.2s;
   }
@@ -447,7 +460,7 @@
     padding: 8px;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background: #ffffff05;
+    background: var(--hover);
     color: var(--muted);
     font-size: 12px;
     text-align: left;
@@ -468,7 +481,7 @@
     height: 84px;
     margin-bottom: 6px;
     padding: 6px;
-    border: 1px solid #ffffff10;
+    border: 1px solid var(--line);
     border-radius: 7px;
     background: var(--surface);
   }
@@ -480,10 +493,10 @@
     display: block;
     height: 5px;
     border-radius: 3px;
-    background: #ffffff1c;
+    background: var(--track);
   }
   .bar {
-    background: linear-gradient(90deg, var(--accent) var(--w, 50%), #ffffff14 0);
+    background: linear-gradient(90deg, var(--accent) var(--w, 50%), var(--track) 0);
   }
   .tiles {
     display: flex;
@@ -493,7 +506,7 @@
     flex: 1;
     height: 16px;
     border-radius: 3px;
-    background: #ffffff14;
+    background: var(--track);
   }
 
   .unfold {
@@ -530,7 +543,7 @@
   .unfold .c i {
     height: 4px;
     border-radius: 2px;
-    background: #ffffff1c;
+    background: var(--track);
   }
   .unfold.morph .c {
     animation: morph 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
@@ -576,7 +589,7 @@
     height: 54px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: #0b0f15;
+    background: var(--desk);
   }
   .pp {
     position: absolute;
@@ -615,7 +628,7 @@
     padding: 2px 6px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: #ffffff08;
+    background: var(--hover);
     color: var(--text);
     font: inherit;
     text-align: right;
@@ -647,7 +660,7 @@
     padding: 4px 10px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: #ffffff08;
+    background: var(--hover);
     cursor: pointer;
   }
   .key.capturing {

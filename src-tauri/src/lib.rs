@@ -12,6 +12,7 @@ pub mod app;
 pub mod cli;
 pub mod settings;
 pub mod state;
+pub mod theme;
 
 /// Starts the desktop app (the bar).
 pub fn run() {
@@ -29,6 +30,7 @@ pub fn run() {
             app::details::reveal,
             app::details::open_repo,
             app::get_settings,
+            app::get_theme,
             app::set_settings,
             app::reset_position
         ])
