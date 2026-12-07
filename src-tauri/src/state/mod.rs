@@ -347,7 +347,8 @@ pub fn sessions_dir() -> Option<PathBuf> {
 }
 
 /// No hook event and no transcript change for this long: the session is
-/// inactive (left open, or its agent died without `SessionEnd`).
+/// inactive (left open, or its agent died without `SessionEnd`). The
+/// default; the user sets it in settings.
 pub const INACTIVE_AFTER_MS: u64 = 15 * 60 * 1000;
 
 /// A session as the bar shows it. Not saved: `inactive` depends on the clock.
@@ -399,7 +400,7 @@ pub fn git_branch(cwd: &Path) -> Option<String> {
 /// waiting on them, then working, then done, then ready; the latest change
 /// breaks ties. Inactive sessions go last, so a forgotten one does not hold
 /// the pill. Unreadable files are skipped.
-pub fn active_sessions(dir: &Path, now_ms: u64) -> Vec<Shown> {
+pub fn active_sessions(dir: &Path, now_ms: u64, inactive_after_ms: u64) -> Vec<Shown> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -409,7 +410,7 @@ pub fn active_sessions(dir: &Path, now_ms: u64) -> Vec<Shown> {
         .filter_map(|e| serde_json::from_slice::<Session>(&fs::read(e.path()).ok()?).ok())
         .filter(|s| s.status != Status::Idle && !s.session_id.is_empty())
         .map(|mut s| {
-            let inactive = now_ms.saturating_sub(last_activity(&s)) >= INACTIVE_AFTER_MS;
+            let inactive = now_ms.saturating_sub(last_activity(&s)) >= inactive_after_ms;
             // Only active sessions get a card, so only they need their branch.
             if s.branch.is_none() && !inactive {
                 s.branch = s.cwd.as_deref().and_then(|c| git_branch(Path::new(c)));
@@ -547,7 +548,7 @@ mod tests {
         fs::write(dir.join("other.json"), "{}").unwrap(); // valid JSON, not a session
         fs::write(dir.join("claude-x.lock"), "").unwrap();
         let ids = |now| -> Vec<String> {
-            active_sessions(&dir, now)
+            active_sessions(&dir, now, INACTIVE_AFTER_MS)
                 .into_iter()
                 .map(|s| s.session.session_id)
                 .collect()
@@ -559,7 +560,7 @@ mod tests {
             ids(later),
             ["new-run", "done", "ready", "waiting", "old-run"]
         );
-        assert!(active_sessions(&dir.join("missing"), 10).is_empty());
+        assert!(active_sessions(&dir.join("missing"), 10, INACTIVE_AFTER_MS).is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -574,7 +575,7 @@ mod tests {
         s.transcript_path = Some(transcript.to_string_lossy().into_owned());
         s.save(&dir).unwrap();
         // The hooks are old, but the transcript was just written.
-        let shown = active_sessions(&dir, now_ms());
+        let shown = active_sessions(&dir, now_ms(), INACTIVE_AFTER_MS);
         assert!(!shown[0].inactive);
         fs::remove_dir_all(&dir).unwrap();
     }

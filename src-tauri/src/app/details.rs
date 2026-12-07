@@ -7,10 +7,16 @@ use tauri::{AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindowBuilder
 
 const LABEL: &str = "details";
 
-/// Opens Details on `session_id`, or brings it forward and switches to it.
+/// Opens Details on `session_id`, or brings it forward and switches to it;
+/// on its settings with `settings` (the ⚙ on the card).
 /// Async: building a window from a sync command deadlocks on Windows.
 #[tauri::command]
-pub async fn open_details(app: AppHandle, session_id: Option<String>) -> Result<(), String> {
+pub async fn open_details(
+    app: AppHandle,
+    session_id: Option<String>,
+    settings: Option<bool>,
+) -> Result<(), String> {
+    let settings = settings.unwrap_or(false);
     // Only ids that need no escaping go in the URL; others open on the default.
     let session_id = session_id.filter(|id| {
         id.bytes()
@@ -20,14 +26,21 @@ pub async fn open_details(app: AppHandle, session_id: Option<String>) -> Result<
         if let Some(id) = session_id {
             let _ = app.emit_to(LABEL, "details-select", id);
         }
+        if settings {
+            let _ = app.emit_to(LABEL, "details-settings", ());
+        }
         let _ = window.unminimize();
         let _ = window.show();
-        return window.set_focus().map_err(|e| e.to_string());
+        forward(&window);
+        return Ok(());
     }
-    let url = match session_id {
+    let mut url = match session_id {
         Some(id) => format!("index.html?view=details&session={id}"),
         None => "index.html?view=details".into(),
     };
+    if settings {
+        url.push_str("&page=settings");
+    }
     WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App(url.into()))
         .title("Pulse · Details")
         .inner_size(820.0, 540.0)
@@ -35,8 +48,33 @@ pub async fn open_details(app: AppHandle, session_id: Option<String>) -> Result<
         .center()
         .theme(Some(Theme::Dark))
         .build()
-        .map(|_| ())
+        .map(|w| forward(&w))
         .map_err(|e| e.to_string())
+}
+
+/// In front and focused. The pill never takes focus, so the app in front
+/// keeps it and Windows would open Details behind it: on top for a moment
+/// lifts it over that app.
+fn forward(window: &tauri::WebviewWindow) {
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
+    let _ = window.set_always_on_top(false);
+}
+
+/// Opens Pulse's repository in the browser (the "by" link in settings).
+/// The address is fixed here, never taken from the page.
+#[tauri::command]
+pub fn open_repo() -> Result<(), String> {
+    const REPO: &str = "https://github.com/NoelRevotn/Pulse";
+    #[cfg(windows)]
+    let mut cmd = Command::new("explorer");
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = Command::new("xdg-open");
+    let mut child = cmd.arg(REPO).spawn().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Shows a session's transcript (selected in its folder) or its project

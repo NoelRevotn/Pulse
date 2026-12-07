@@ -28,7 +28,7 @@ export type Session = {
   transcript_path: string | null
   /** Most recent last, at most 20. `at` in Unix ms. */
   tools: { name: string; detail: string | null; at: number }[]
-  /** No activity for 15 min: shown last and greyed, and it does not keep the bar open. */
+  /** No activity for a while (15 min by default, in settings): shown last and greyed, and it does not keep the bar open. */
   inactive: boolean
 }
 
@@ -44,9 +44,6 @@ export const LABELS: Record<Status, string> = {
   done: 'Done',
   idle: 'Ended',
 }
-// Context meter thresholds (the plan's defaults; configurable in #16).
-export const CTX_WARN = 60
-export const CTX_HIGH = 85
 export const WORKING: Status[] = ['thinking', 'running', 'waiting', 'compacting']
 
 /** A limit whose window has reset since it was reported: its % is stale, so none is shown. */
