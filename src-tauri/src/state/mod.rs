@@ -560,6 +560,28 @@ pub fn active_sessions(dir: &Path, now_ms: u64, inactive_after_ms: u64) -> Vec<S
             .position(|o| o == id)
             .unwrap_or(usize::MAX)
     };
+    // Limits belong to the account, but Claude sends them only after a
+    // session's first reply: a new session borrows the latest known ones.
+    // Within a window the % only rises, so the highest unexpired one is the latest.
+    let latest = |pick: fn(&Limits) -> &Option<Limit>| {
+        sessions
+            .iter()
+            .filter_map(|s| pick(s.session.limits.as_ref()?).clone())
+            .filter(|l| l.resets_at.is_none_or(|r| r.saturating_mul(1000) > now_ms))
+            .max_by(|a, b| a.pct.total_cmp(&b.pct))
+    };
+    let (five_h, seven_d) = (latest(|l| &l.five_h), latest(|l| &l.seven_d));
+    if five_h.is_some() || seven_d.is_some() {
+        for s in &mut sessions {
+            let l = s.session.limits.get_or_insert_default();
+            if l.five_h.is_none() {
+                l.five_h = five_h.clone();
+            }
+            if l.seven_d.is_none() {
+                l.seven_d = seven_d.clone();
+            }
+        }
+    }
     let urgency = |s: &Session| match s.status {
         Status::Waiting => 0,
         Status::Thinking | Status::Running | Status::Compacting => 1,
@@ -828,6 +850,57 @@ mod tests {
             active_sessions(&dir, GONE_AFTER_MS - 2, INACTIVE_AFTER_MS).len(),
             1
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_session_borrows_the_latest_unexpired_limits() {
+        let dir = temp_dir("borrow");
+        let now = now_ms();
+        let future = now / 1000 + 3600;
+        let lim = |pct, resets_at| Some(Limit { pct, resets_at });
+        for (id, limits) in [
+            ("new", None),
+            (
+                "old",
+                Some(Limits {
+                    five_h: lim(30.0, Some(future)),
+                    seven_d: lim(99.0, Some(1)),
+                }),
+            ),
+            (
+                "mid",
+                Some(Limits {
+                    five_h: lim(93.0, Some(future)),
+                    seven_d: None,
+                }),
+            ),
+            (
+                "week",
+                Some(Limits {
+                    five_h: None,
+                    seven_d: lim(62.0, Some(future)),
+                }),
+            ),
+        ] {
+            let mut s = Session::new("claude", id, now);
+            s.status = Status::Ready;
+            s.limits = limits;
+            s.save(&dir).unwrap();
+        }
+        let shown = active_sessions(&dir, now, INACTIVE_AFTER_MS);
+        let pcts = |id: &str| {
+            let s = shown.iter().find(|s| s.session.session_id == id).unwrap();
+            let l = s.session.limits.as_ref().unwrap();
+            (
+                l.five_h.as_ref().map(|l| l.pct),
+                l.seven_d.as_ref().map(|l| l.pct),
+            )
+        };
+        // The expired 99% weekly window is never borrowed.
+        assert_eq!(pcts("new"), (Some(93.0), Some(62.0)));
+        // A session missing only one window borrows just that one.
+        assert_eq!(pcts("mid"), (Some(93.0), Some(62.0)));
         let _ = fs::remove_dir_all(&dir);
     }
 
