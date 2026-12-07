@@ -36,6 +36,14 @@ All hook payloads carry `session_id`, `transcript_path`, `cwd`,
 Order seen when a tool needs approval: `PreToolUse` → `PermissionRequest` →
 `Notification` → (user approves) → `PostToolUse`.
 
+Known limit: nothing marks the approval itself. No hook fires, the
+transcript gets nothing until the tool's result, and the statusLine knows
+nothing of permissions. So after an approval the pill stays **Waiting** until
+the tool ends, even for a long command; any guess would also end real waits.
+
+Tools can run in parallel: each `PreToolUse` and `PostToolUse` carries
+`tool_use_id`, and Pulse stays Running until the last open call ends.
+
 `PreCompact` was registered but never fired: the sessions were too short to compact.
 
 ⚠️ = can contain the user's prompts, replies, files or commands. Pulse must never

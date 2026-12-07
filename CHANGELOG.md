@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With several tools running in parallel, the pill stays Running until the last one ends, instead of showing Thinking when the first one finishes.
+- A usage limit with no reset time is no longer kept for new sessions, where it could never expire.
 - Setting up a newer Pulse over a running one restarts the bar on the new version, instead of leaving the old one open until it closed.
 - On Windows, another always-on-top window no longer covers the pill until it is clicked: when another window comes to the front, the pill goes back on top within a second, without taking the focus.
 - Pressing Esc in Claude Code, or rejecting a permission, now shows **Interrupted** at once, with a red glow for a few seconds, instead of leaving the pill working until the session goes inactive. Claude sends no hook then, so Pulse reads the transcript's last line by its shape only (who wrote it, what kind of blocks), never its text. If that format changes, the pill still settles after about a minute at the prompt.
