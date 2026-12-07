@@ -199,6 +199,13 @@
   let open = $state(false)
   let unfolded = $state(false)
   let hoverTimer: ReturnType<typeof setTimeout> | undefined
+  /** The card opens upward: the pill is in the lower half of its screen. */
+  let cardUp = $state(false)
+  /** How far the window's center is from the pill's: an open card by a screen
+   *  edge is shifted to stay on it, and the pill is moved back by this. */
+  let shift = $state(0)
+  /** The OS is moving the window: no hide button under the pill. */
+  let dragging = $state(false)
   let pillWidth = $state(0)
   let bodyHeight = $state(0)
   const cardWidth = $derived(Math.max(CARD_MIN_WIDTH, pillWidth))
@@ -219,8 +226,14 @@
     hoverTimer = setTimeout(() => {
       // Never mid-drag: the window would resize while the OS moves it.
       if (!top || top.inactive || leaving || press) return
-      open = true
-      requestAnimationFrame(() => requestAnimationFrame(() => (unfolded = open)))
+      invoke<boolean>('card_up')
+        .catch(() => false)
+        .then((u) => {
+          if (!hovering || open) return // left while asking
+          cardUp = u
+          open = true
+          requestAnimationFrame(() => requestAnimationFrame(() => (unfolded = open)))
+        })
     }, OPEN_AFTER_MS)
   }
   function hoverOut() {
@@ -272,6 +285,7 @@
   // A drag starts once the mouse moves a little, so clicks still reach the pill.
   let press: { x: number; y: number } | null = null
   function down(e: MouseEvent) {
+    dragging = false
     press = e.button === 0 ? { x: e.screenX, y: e.screenY } : null
     if (press && !open) clearTimeout(hoverTimer)
   }
@@ -281,10 +295,13 @@
     press = null
   }
   function move(e: MouseEvent) {
+    // Back with no button held: any drag is over (also when Rust saw none).
+    if (e.buttons === 0) dragging = false
     // Released outside the pill: no button held any more, so no drag.
     if (e.buttons !== 1) press = null
     if (press && Math.hypot(e.screenX - press.x, e.screenY - press.y) > 3) {
       press = null
+      dragging = true
       getCurrentWindow().startDragging()
     }
   }
@@ -315,16 +332,29 @@
     })
     const tick = setInterval(() => (now = Date.now()), 1000)
     // The window is as big as the pill, so it never covers anything else.
-    const fit = new ResizeObserver(() => {
+    const refit = () => {
       const r = frame.getBoundingClientRect()
-      invoke('fit', { width: Math.ceil(r.width), height: Math.ceil(r.height) })
-    })
+      invoke<number>('fit', {
+        width: Math.ceil(r.width),
+        height: Math.ceil(r.height),
+        up: cardUp,
+        pill: pillWidth,
+      }).then((s) => (shift = s))
+    }
+    const fit = new ResizeObserver(refit)
     fit.observe(frame)
+    // The drag ended (Rust sees the button released): the hide button may show
+    // again, and an open card dropped by an edge lines up again.
+    const unlistenDrop = listen('dropped', () => {
+      dragging = false
+      refit()
+    })
     return () => {
       unlisten.then((f) => f())
       unlistenClose.then((f) => f())
       unlistenHide.then((f) => f())
       unlistenShow.then((f) => f())
+      unlistenDrop.then((f) => f())
       clearInterval(tick)
       fit.disconnect()
     }
@@ -343,6 +373,9 @@
   onwheel={wheel}
   ondblclick={() => (pinned = null)}
   class:open
+  class:up={cardUp}
+  class:dragging
+  style:--shift="{shift}px"
   style:min-width={open ? `${cardWidth}px` : null}
   style:min-height={open ? `${cardHeight}px` : null}
 >
@@ -355,6 +388,7 @@
     class:open
     class:alerting={alert != null}
     bind:offsetWidth={pillWidth}
+    style:translate={shift ? `${-shift}px 0` : null}
     onmouseenter={hoverIn}
     onmouseleave={hoverOut}
   >
@@ -595,6 +629,26 @@
   .frame.open {
     padding-bottom: 16px;
   }
+  /* Card upward: the window keeps its bottom (fit), so the pill keeps the
+     same distance from it and the card grows above. */
+  .frame.open.up {
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    padding: 16px 12px 34px;
+  }
+  .up .card {
+    top: auto;
+    bottom: 34px;
+  }
+  .up .card .surf {
+    top: auto;
+    bottom: 0;
+  }
+  .up .card .body {
+    top: 0;
+  }
 
   .pill {
     --c: #8494a6; /* the status color */
@@ -765,7 +819,8 @@
   .card .surf {
     position: absolute;
     top: 0;
-    left: 50%;
+    /* From the pill, which is off center when the card is shifted by an edge. */
+    left: calc(50% - var(--shift, 0px));
     width: var(--pw);
     height: 32px;
     transform: translateX(-50%);
@@ -778,6 +833,7 @@
       0 4px 14px rgba(0, 0, 0, 0.35);
   }
   .card.unfolded .surf {
+    left: 50%;
     width: var(--cw);
     height: var(--ch);
   }
@@ -796,11 +852,13 @@
   /* Morph: the surface grows; the content comes in as it settles. */
   .morph .surf {
     transition:
+      left 0.3s cubic-bezier(0.4, 0, 0.6, 1),
       width 0.3s cubic-bezier(0.4, 0, 0.6, 1),
       height 0.3s cubic-bezier(0.4, 0, 0.6, 1);
   }
   .morph.unfolded .surf {
     transition:
+      left 0.42s cubic-bezier(0.2, 0.9, 0.25, 1),
       width 0.42s cubic-bezier(0.2, 0.9, 0.25, 1),
       height 0.42s cubic-bezier(0.2, 0.9, 0.25, 1);
   }
@@ -813,11 +871,13 @@
   /* Cascade: the surface opens quickly, then each block drops in. */
   .cascade .surf {
     transition:
+      left 0.2s cubic-bezier(0.4, 0, 0.6, 1) 0.08s,
       width 0.2s cubic-bezier(0.4, 0, 0.6, 1) 0.08s,
       height 0.2s cubic-bezier(0.4, 0, 0.6, 1) 0.08s;
   }
   .cascade.unfolded .surf {
     transition:
+      left 0.2s cubic-bezier(0.3, 0.7, 0.4, 1),
       width 0.2s cubic-bezier(0.3, 0.7, 0.4, 1),
       height 0.2s cubic-bezier(0.3, 0.7, 0.4, 1);
   }
@@ -1048,6 +1108,12 @@
     opacity: 1;
     pointer-events: auto;
     transform: none;
+  }
+  .frame.dragging .hide {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-24px) scale(0.6);
   }
   .hide:hover {
     color: var(--text);

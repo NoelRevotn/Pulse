@@ -22,6 +22,7 @@ pub fn run() {
             app::sessions,
             app::fit,
             app::visibility::hide,
+            app::card_up,
             app::details::open_details,
             app::details::reveal
         ])
