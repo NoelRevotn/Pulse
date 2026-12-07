@@ -24,6 +24,7 @@ struct Payload {
     transcript_path: Option<String>,
     model: Option<String>,
     tool_name: Option<String>,
+    tool_use_id: Option<String>,
     tool_input: Option<Value>,
     notification_type: Option<String>,
     /// SessionStart: "startup", "resume"...
@@ -214,8 +215,11 @@ fn to_event(event_name: &str, p: &Payload) -> Option<Event> {
         "PreToolUse" => Event::ToolStart {
             tool: p.tool_name.clone()?,
             detail: p.tool_input.as_ref().and_then(detail),
+            id: p.tool_use_id.clone(),
         },
-        "PostToolUse" | "PostToolUseFailure" => Event::ToolEnd,
+        "PostToolUse" | "PostToolUseFailure" => Event::ToolEnd {
+            id: p.tool_use_id.clone(),
+        },
         "PermissionRequest" => Event::WaitingForUser,
         "Notification" if p.notification_type.as_deref() == Some("permission_prompt") => {
             Event::WaitingForUser

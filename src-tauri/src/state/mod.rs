@@ -46,8 +46,12 @@ pub enum Event {
     ToolStart {
         tool: String,
         detail: Option<String>,
+        /// The agent's id for this call, to match its end.
+        id: Option<String>,
     },
-    ToolEnd,
+    ToolEnd {
+        id: Option<String>,
+    },
     WaitingForUser,
     Compacting,
     Stop,
@@ -127,6 +131,9 @@ pub struct Session {
     pub transcript_path: Option<String>,
     /// Most recent last, at most `TOOLS_KEPT`.
     pub tools: Vec<ToolCall>,
+    /// Calls started and not ended yet, as (id, tool): tools run in
+    /// parallel, and one ending leaves the others running.
+    pub open_tools: Vec<(String, String)>,
 }
 
 impl Default for Session {
@@ -155,6 +162,7 @@ impl Default for Session {
             limits: None,
             transcript_path: None,
             tools: Vec::new(),
+            open_tools: Vec::new(),
         }
     }
 }
@@ -173,14 +181,40 @@ impl Session {
     /// The status map: how each normalized event moves the session.
     pub fn apply(&mut self, event: Event, now_ms: u64) {
         self.status_detail = None;
+        // A turn's start or end: nothing of the last one is still running.
+        if !matches!(
+            event,
+            Event::ToolStart { .. }
+                | Event::ToolEnd { .. }
+                | Event::WaitingForUser
+                | Event::Compacting
+        ) {
+            self.open_tools.clear();
+        }
         self.status = match event {
             Event::SessionStart => Status::Ready,
             Event::PromptSubmitted => {
                 self.turn_started_at = Some(now_ms);
                 Status::Thinking
             }
-            Event::ToolEnd => Status::Thinking,
-            Event::ToolStart { tool, detail } => {
+            Event::ToolEnd { id } => {
+                self.open_tools
+                    .retain(|(open, _)| Some(open) != id.as_ref());
+                match self.open_tools.last() {
+                    Some((_, tool)) => {
+                        self.status_detail = Some(tool.clone());
+                        Status::Running
+                    }
+                    None => Status::Thinking,
+                }
+            }
+            Event::ToolStart { tool, detail, id } => {
+                if let Some(id) = id {
+                    self.open_tools.push((id, tool.clone()));
+                    // A lost end (a crash) must not keep it Running forever.
+                    let excess = self.open_tools.len().saturating_sub(TOOLS_KEPT);
+                    self.open_tools.drain(..excess);
+                }
                 let detail = detail.map(|d| truncate(&d, DETAIL_MAX_CHARS));
                 self.status_detail = Some(tool.clone());
                 self.tools.push(ToolCall {
@@ -278,8 +312,11 @@ pub fn update(
 /// Writes through a temp file and a rename: readers see the old file or the
 /// new one, never half of each.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    // Unique per process so two writers never share a temp file.
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    // Unique per process and per write, so two writers (processes or a
+    // bar's threads) never share a temp file.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}-{n}.tmp", std::process::id()));
     fs::write(&tmp, bytes)?;
     // On Windows the rename fails while a reader has the file open (the bar
     // reading it, an antivirus scan): such reads take a moment, so retry.
@@ -568,9 +605,15 @@ pub fn active_sessions(dir: &Path, now_ms: u64, inactive_after_ms: u64) -> Vec<S
     // session's first reply: a new session borrows the latest known ones,
     // kept in a file so they outlive the sessions that reported them.
     // Within a window the % only rises, so the highest unexpired one is the latest.
+    // Only limits with a reset time are kept: one without could never expire.
+    let timed = |l: &Option<Limit>| l.clone().filter(|l| l.resets_at.is_some());
     let stored: Limits = fs::read(dir.join(LIMITS_FILE))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .and_then(|b| serde_json::from_slice::<Limits>(&b).ok())
+        .map(|l| Limits {
+            five_h: timed(&l.five_h),
+            seven_d: timed(&l.seven_d),
+        })
         .unwrap_or_default();
     let latest = |pick: fn(&Limits) -> &Option<Limit>| {
         sessions
@@ -583,11 +626,11 @@ pub fn active_sessions(dir: &Path, now_ms: u64, inactive_after_ms: u64) -> Vec<S
     };
     let (five_h, seven_d) = (latest(|l| &l.five_h), latest(|l| &l.seven_d));
     let known = Limits {
-        five_h: five_h.clone(),
-        seven_d: seven_d.clone(),
+        five_h: timed(&five_h),
+        seven_d: timed(&seven_d),
     };
     // Only on a change: the write refreshes the bar, which reads this again.
-    if known != stored && (five_h.is_some() || seven_d.is_some()) {
+    if known != stored && (known.five_h.is_some() || known.seven_d.is_some()) {
         let _ = serde_json::to_vec(&known).map(|b| write_atomic(&dir.join(LIMITS_FILE), &b));
     }
     if five_h.is_some() || seven_d.is_some() {
@@ -928,6 +971,24 @@ mod tests {
         let l = shown[0].session.limits.as_ref().unwrap();
         assert_eq!(l.five_h.as_ref().map(|l| l.pct), Some(93.0));
         assert_eq!(l.seven_d.as_ref().map(|l| l.pct), Some(62.0));
+        // A stored limit with no reset time could never expire: not kept.
+        let untimed = Limit {
+            pct: 50.0,
+            resets_at: None,
+        };
+        let stored = Limits {
+            five_h: Some(untimed.clone()),
+            seven_d: Some(untimed),
+        };
+        fs::write(dir.join(LIMITS_FILE), serde_json::to_vec(&stored).unwrap()).unwrap();
+        let shown = active_sessions(&dir, now, INACTIVE_AFTER_MS);
+        assert!(
+            shown[0]
+                .session
+                .limits
+                .as_ref()
+                .is_none_or(|l| l.five_h.is_none())
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -997,11 +1058,12 @@ mod tests {
                 Event::ToolStart {
                     tool: "Bash".into(),
                     detail: None,
+                    id: None,
                 },
                 Status::Running,
             ),
             (Event::WaitingForUser, Status::Waiting),
-            (Event::ToolEnd, Status::Thinking),
+            (Event::ToolEnd { id: None }, Status::Thinking),
             (Event::Compacting, Status::Compacting),
             (Event::Stop, Status::Done),
             (Event::SessionEnd, Status::Idle),
@@ -1023,6 +1085,7 @@ mod tests {
             Event::ToolStart {
                 tool: "Bash".into(),
                 detail: Some(long),
+                id: None,
             },
             5,
         );
@@ -1034,6 +1097,37 @@ mod tests {
     }
 
     #[test]
+    fn parallel_tools_keep_it_running_until_the_last_ends() {
+        let mut s = Session::new("claude", "s1", 0);
+        let start = |tool: &str, id: &str| Event::ToolStart {
+            tool: tool.into(),
+            detail: None,
+            id: Some(id.into()),
+        };
+        let end = |id: &str| Event::ToolEnd {
+            id: Some(id.into()),
+        };
+        s.apply(Event::PromptSubmitted, 1);
+        s.apply(start("Read", "a"), 2);
+        s.apply(start("Bash", "b"), 3);
+        // One ends: the other is still running, and named.
+        s.apply(end("b"), 4);
+        assert_eq!(
+            (s.status, s.status_detail.as_deref()),
+            (Status::Running, Some("Read"))
+        );
+        // A permission wait in between keeps the open calls.
+        s.apply(Event::WaitingForUser, 5);
+        s.apply(end("a"), 6);
+        assert_eq!(s.status, Status::Thinking);
+        // A turn cut short with a call open: the next turn starts clean.
+        s.apply(start("Bash", "c"), 7);
+        s.apply(Event::Stop, 8);
+        s.apply(Event::PromptSubmitted, 9);
+        assert!(s.open_tools.is_empty());
+    }
+
+    #[test]
     fn keeps_only_recent_tools() {
         let mut s = Session::new("claude", "s1", 0);
         for i in 0..25 {
@@ -1041,6 +1135,7 @@ mod tests {
                 Event::ToolStart {
                     tool: format!("t{i}"),
                     detail: None,
+                    id: None,
                 },
                 i,
             );
