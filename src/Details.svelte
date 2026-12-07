@@ -1,0 +1,585 @@
+<script lang="ts">
+  import { invoke } from '@tauri-apps/api/core'
+  import { listen } from '@tauri-apps/api/event'
+  import { onMount } from 'svelte'
+  import {
+    CTX_HIGH,
+    CTX_WARN,
+    LABELS,
+    WORKING,
+    count,
+    currentLimit,
+    elapsed,
+    resetText,
+    shortModel,
+    usd,
+    type Session,
+  } from './lib/session'
+
+  // Option A of details-options.html: sessions on the left, the picked one on the right.
+  let sessions: Session[] = $state([])
+  let picked: string | null = $state(new URLSearchParams(location.search).get('session'))
+  let now = $state(Date.now())
+  let copied = $state(false)
+  let error: string | null = $state(null)
+
+  const selected = $derived(sessions.find((s) => s.session_id === picked) ?? sessions[0])
+
+  /** A color per session, from its id: the same session always looks the same. */
+  function hue(id: string): string {
+    let h = 0
+    for (const c of id) h = (h * 31 + c.charCodeAt(0)) % 360
+    return `hsl(${h} 70% 68%)`
+  }
+  const name = (s: Session) =>
+    s.project ?? s.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? s.session_id.slice(0, 8)
+  const label = (s: Session) =>
+    s.inactive
+      ? 'Inactive'
+      : s.status === 'running' && s.status_detail
+        ? `Running: ${s.status_detail}`
+        : LABELS[s.status]
+  const time = (ms: number) =>
+    new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  const level = (pct: number) => (pct >= CTX_HIGH ? 'high' : pct >= CTX_WARN ? 'warn' : '')
+
+  async function reveal(what: 'transcript' | 'folder') {
+    if (!selected) return
+    error = null
+    try {
+      await invoke('reveal', { sessionId: selected.session_id, what })
+    } catch (e) {
+      error = `Could not open the ${what}: ${e}`
+    }
+  }
+  async function copyId() {
+    if (!selected) return
+    try {
+      await navigator.clipboard.writeText(selected.session_id)
+    } catch (e) {
+      error = `Could not copy: ${e}`
+      return
+    }
+    copied = true
+    setTimeout(() => (copied = false), 1500)
+  }
+
+  onMount(() => {
+    const unlisten = listen<Session[]>('sessions', (e) => (sessions = e.payload))
+    unlisten.then(() => invoke<Session[]>('sessions')).then((s) => (sessions = s))
+    const unlistenSelect = listen<string>('details-select', (e) => (picked = e.payload))
+    const tick = setInterval(() => (now = Date.now()), 1000)
+    return () => {
+      unlisten.then((f) => f())
+      unlistenSelect.then((f) => f())
+      clearInterval(tick)
+    }
+  })
+</script>
+
+{#snippet ring()}
+  <svg viewBox="0 0 64 64" aria-hidden="true">
+    <circle cx="32" cy="32" r="8.5" fill="currentColor" />
+    <circle cx="32" cy="32" r="19" fill="none" stroke="currentColor" stroke-width="5.5" opacity=".6" />
+  </svg>
+{/snippet}
+
+{#snippet status(s: Session)}
+  <span class="stat {s.inactive ? 'idle' : s.status}">{@render ring()}{label(s)}</span>
+{/snippet}
+
+<main>
+  <nav aria-label="Sessions">
+    <div class="navhead">
+      <span class="K">Sessions · {sessions.length}</span>
+      <button class="gear" disabled title="Settings · coming soon" aria-label="Settings (coming soon)">⚙</button>
+    </div>
+    <div class="list">
+      {#each sessions as s (s.session_id)}
+        <button
+          class="si"
+          class:sel={s === selected}
+          class:inactive={s.inactive}
+          style:--h={hue(s.session_id)}
+          onclick={() => (picked = s.session_id)}
+          aria-current={s === selected ? 'true' : undefined}
+        >
+          <span class="l1"><span class="id" aria-hidden="true"></span>{name(s)}</span>
+          {#if s.branch}<span class="l2 branch mono">{s.branch}</span>{/if}
+          <span class="l3">{@render status(s)}</span>
+        </button>
+      {:else}
+        <p class="empty">No sessions.</p>
+      {/each}
+    </div>
+  </nav>
+
+  {#if selected}
+    {@const s = selected}
+    {@const t = s.tokens}
+    {@const five = currentLimit(s.limits?.five_h, now)}
+    {@const seven = currentLimit(s.limits?.seven_d, now)}
+    <section class="det" style:--h={hue(s.session_id)}>
+      <header>
+        <span class="id" aria-hidden="true"></span>
+        <h1>{name(s)}</h1>
+        {#if s.branch}<span class="branch mono muted">{s.branch}</span>{/if}
+        <span class="sp"></span>
+        {@render status(s)}
+        {#if !s.inactive && WORKING.includes(s.status) && s.turn_started_at}
+          <span class="muted mono">{elapsed(now - s.turn_started_at)}</span>
+        {/if}
+      </header>
+
+      <div class="metrics">
+        <div class="m">
+          <span class="K">Context</span>
+          {#if s.ctx_pct != null}
+            <span class="v mono">{Math.round(s.ctx_pct)}%</span>
+            <span class="bar {level(s.ctx_pct)}"><i style="width: {Math.min(100, s.ctx_pct)}%"></i></span>
+          {:else}
+            <span class="v muted">Not known yet</span>
+          {/if}
+        </div>
+        <div class="m">
+          <span class="K">5h · 7d limits</span>
+          <span class="v mono">{five ? `${Math.round(five.pct)}%` : '—'} · {seven ? `${Math.round(seven.pct)}%` : '—'}</span>
+          <span class="s">{five ? (resetText(five, now) ?? '') : ''}</span>
+        </div>
+        <div class="m">
+          <span class="K">Model</span>
+          <span class="v">{shortModel(s) ?? '—'}{s.effort ? ` ${s.effort}` : ''}</span>
+          <span class="s">{usd(s) ? `${usd(s)}${s.limits ? ' API equiv.' : ''}` : ''}</span>
+        </div>
+        <div class="m">
+          <span class="K">Session</span>
+          <span class="v mono">{elapsed(now - s.started_at)}</span>
+          <span class="s mono">{s.tools.length} tools</span>
+        </div>
+      </div>
+
+      <div class="cols">
+        <div class="panel">
+          <span class="K">Tool timeline · last {s.tools.length}</span>
+          <ol class="tl">
+            {#each s.tools.toReversed() as tool, i (tool.at + tool.name + i)}
+              <li class:now={i === 0 && s.status === 'running' && !s.inactive}>
+                <span class="t mono">{time(tool.at)}</span>
+                <span class="dot" aria-hidden="true"></span>
+                <span class="what"><b>{tool.name}</b>{#if tool.detail}<span class="mono">{tool.detail}</span>{/if}</span>
+              </li>
+            {:else}
+              <li class="empty">No tools yet.</li>
+            {/each}
+          </ol>
+        </div>
+        <div class="panel tok">
+          <span class="K">Tokens · last reply</span>
+          {#if t}
+            {@const ctx = t.in + t.cache_read + t.cache_write}
+            {@const parts = [
+              ['Cache read', t.cache_read, '#38c8f0'],
+              ['Cache written', t.cache_write, '#a08cff'],
+              ['Input', t.in, '#5ccb8a'],
+            ] as const}
+            <span class="bar stack" aria-hidden="true">
+              {#each parts as [, v, c] (c)}<i style="width: {ctx ? (v / ctx) * 100 : 0}%; background: {c}"></i>{/each}
+            </span>
+            {#each parts as [n, v, c] (n)}
+              <span class="row"><span><span class="sw" style:background={c}></span>{n}</span><span class="mono">{count(v)}</span></span>
+            {/each}
+            <span class="row sum"><span>In context</span><span class="mono">{count(ctx)}</span></span>
+            <span class="row muted"><span>Output</span><span class="mono">{count(t.out)}</span></span>
+          {:else}
+            <span class="muted">No reply yet.</span>
+          {/if}
+        </div>
+      </div>
+
+      <footer>
+        <button class="btn" disabled={!s.transcript_path} onclick={() => reveal('transcript')} title="Show the transcript file">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5h4l2 2v7H3z M7 1.5v2h2" /></svg>Transcript
+        </button>
+        <button class="btn" onclick={copyId} title={s.session_id}>
+          <svg viewBox="0 0 12 12" aria-hidden="true"
+            ><rect x="4" y="4" width="6.5" height="6.5" rx="1" /><path d="M8 4V2H1.5v6.5H4" /></svg
+          >{copied ? 'Copied' : 'Copy ID'}
+        </button>
+        <button class="btn" disabled={!s.cwd} onclick={() => reveal('folder')} title={s.cwd ?? undefined}>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 3h3l1 1.2h5V10h-9z" /></svg>Folder
+        </button>
+        <span class="sp"></span>
+        {#if error}<span class="err" role="alert">{error}</span>{:else}<span class="dim mono">{s.session_id.slice(0, 8)}…</span>{/if}
+      </footer>
+    </section>
+  {/if}
+</main>
+
+<style>
+  :global(html) {
+    /* Dark scrollbars and native controls. */
+    color-scheme: dark;
+  }
+  :global(html, body) {
+    height: 100%;
+    margin: 0;
+    background: #10141a;
+    color: #e6edf5;
+    font: 500 13px/1.35 Inter, sans-serif;
+  }
+  :global(#app) {
+    height: 100%;
+  }
+  main {
+    --surface: #171d25;
+    --raised: #1d2530;
+    --border: #283240;
+    --muted: #8fa0b3;
+    --dim: #5d6b7c;
+    display: flex;
+    height: 100%;
+  }
+  .mono {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .dim {
+    color: var(--dim);
+  }
+  .sp {
+    flex: 1;
+  }
+  .K {
+    color: var(--dim);
+    font: 600 10px Inter, sans-serif;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .empty {
+    color: var(--dim);
+    padding: 8px;
+    margin: 0;
+  }
+  .branch::before {
+    content: '⎇ ';
+    color: var(--dim);
+  }
+  button {
+    font: inherit;
+    color: inherit;
+  }
+
+  /* Identity: a dot in the session's own color. */
+  .id {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--h);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--h) 22%, transparent);
+  }
+  .stat {
+    --c: #8494a6;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 10px;
+    color: var(--c);
+    background: color-mix(in srgb, var(--c) 14%, transparent);
+    font: 600 11.5px Inter, sans-serif;
+    white-space: nowrap;
+  }
+  .stat svg {
+    width: 10px;
+    height: 10px;
+  }
+  .thinking,
+  .compacting {
+    --c: #38c8f0;
+  }
+  .running {
+    --c: #a08cff;
+  }
+  .waiting {
+    --c: #f2b544;
+  }
+  .done {
+    --c: #5ccb8a;
+  }
+
+  /* Sessions: their own scroll. */
+  nav {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    width: 232px;
+    border-right: 1px solid var(--border);
+    background: #0e1217;
+  }
+  .navhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 10px 6px 16px;
+  }
+  .gear {
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: none;
+    color: var(--dim);
+  }
+  .list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .si {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 9px 10px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: none;
+    text-align: left;
+    cursor: pointer;
+  }
+  .si:hover {
+    background: var(--surface);
+  }
+  .si.sel {
+    background: var(--surface);
+    border-color: var(--border);
+    box-shadow: inset 3px 0 0 var(--h);
+  }
+  .si.inactive {
+    opacity: 0.6;
+  }
+  .si .l1 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+  .si .l2,
+  .si .l3 {
+    padding-left: 16px;
+  }
+  .si .l2 {
+    color: var(--muted);
+  }
+
+  /* The picked session. */
+  .det {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  h1 {
+    margin: 0;
+    font-size: 16px;
+    white-space: nowrap;
+  }
+  header .branch {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .m {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: var(--raised);
+  }
+  .m .v {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .m .s {
+    min-height: 1.3em;
+    color: var(--dim);
+    font-size: 11px;
+  }
+  .bar {
+    display: flex;
+    height: 4px;
+    border-radius: 3px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .bar i {
+    display: block;
+    height: 100%;
+    background: #38c8f0;
+  }
+  .bar.warn i {
+    background: #f2b544;
+  }
+  .bar.high i {
+    background: #ff6b6b;
+  }
+  .bar.stack {
+    height: 8px;
+  }
+
+  .cols {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    gap: 14px;
+  }
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  /* The timeline: its own scroll, newest first. */
+  .tl {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .tl li {
+    display: grid;
+    grid-template-columns: 58px 14px 1fr;
+    gap: 6px;
+    align-items: start;
+    padding: 4px 0;
+  }
+  .tl .t {
+    color: var(--dim);
+    text-align: right;
+  }
+  .tl .dot {
+    position: relative;
+    width: 8px;
+    height: 8px;
+    margin: 4px 3px;
+    border-radius: 50%;
+    background: var(--border);
+  }
+  .tl li:not(:last-child) .dot::after {
+    content: '';
+    position: absolute;
+    left: 3px;
+    top: 10px;
+    width: 2px;
+    height: 24px;
+    background: var(--border);
+  }
+  .tl li.now .dot {
+    background: #a08cff;
+    box-shadow: 0 0 0 3px rgba(160, 140, 255, 0.2);
+  }
+  .what {
+    min-width: 0;
+  }
+  .what b {
+    font-weight: 600;
+  }
+  .what span {
+    display: block;
+    overflow: hidden;
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tok .row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .tok .sum {
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+  .sw {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 2px;
+  }
+
+  footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--raised);
+    font-weight: 600;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .btn:hover:not(:disabled) {
+    border-color: #3a4758;
+  }
+  .btn:disabled {
+    color: var(--dim);
+    cursor: default;
+  }
+  .btn svg {
+    width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .err {
+    color: #ff6b6b;
+    font-size: 12px;
+  }
+  button:focus-visible {
+    outline: 2px solid #38c8f0;
+    outline-offset: 1px;
+  }
+</style>

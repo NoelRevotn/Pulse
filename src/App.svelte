@@ -3,51 +3,26 @@
   import { listen } from '@tauri-apps/api/event'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { onMount } from 'svelte'
+  import {
+    CTX_HIGH,
+    CTX_WARN,
+    LABELS,
+    WORKING,
+    count,
+    currentLimit,
+    elapsed,
+    resetText,
+    shortModel,
+    usd,
+    type Limit,
+    type Session,
+    type Status,
+  } from './lib/session'
   // Wheel steps at most this often: a trackpad sends dozens of events per gesture.
   const WHEEL_EVERY_MS = 200
 
-  type Status = 'ready' | 'thinking' | 'running' | 'waiting' | 'compacting' | 'done' | 'idle'
-  // The fields the pill shows; see `Session` in src-tauri/src/state/mod.rs.
-  type Session = {
-    session_id: string
-    status: Status
-    status_detail: string | null
-    updated_at: number
-    turn_started_at: number | null
-    model: string | null
-    model_id: string | null
-    effort: string | null
-    ctx_pct: number | null
-    limits: { five_h: Limit | null; seven_d: Limit | null } | null
-    started_at: number
-    cwd: string | null
-    project: string | null
-    branch: string | null
-    /** The latest reply's usage. */
-    tokens: { in: number; out: number; cache_read: number; cache_write: number } | null
-    cost_usd: number | null
-    /** No activity for 15 min: shown last and greyed, and it does not keep the bar open. */
-    inactive: boolean
-  }
-
-  /** `resets_at` in Unix seconds. */
-  type Limit = { pct: number; resets_at: number | null }
-
-  const LABELS: Record<Status, string> = {
-    ready: 'Ready',
-    thinking: 'Thinking…',
-    running: 'Running',
-    waiting: 'Waiting for you',
-    compacting: 'Compacting…',
-    done: 'Done',
-    idle: 'Ended',
-  }
-  // Context meter thresholds (the plan's defaults; configurable in #16).
-  const CTX_WARN = 60
-  const CTX_HIGH = 85
   /** The global show/hide shortcut, registered in src-tauri/src/app/visibility.rs. */
   const SHORTCUT = navigator.userAgent.includes('Mac') ? '⌥⌘P' : 'Ctrl+Alt+P'
-  const WORKING: Status[] = ['thinking', 'running', 'waiting', 'compacting']
   // The hover card (chosen in hover-card-c2.html and hover-card-deploy.html).
   // Defaults: sections (H1) and morph; Settings (#16) will offer
   // 'bars' (C2), 'tiles-first' (H4) and 'cascade'.
@@ -211,50 +186,9 @@
         : top && LABELS[top.status],
   )
   const since = $derived(top && (top.turn_started_at ?? top.updated_at))
-  /** A limit whose window has reset since it was reported: its % is stale, so none is shown. */
-  const current = (l: Limit | null | undefined) =>
-    l && (l.resets_at == null || l.resets_at * 1000 > now) ? l : null
+  const current = (l: Limit | null | undefined) => currentLimit(l, now)
+  const resets = (l: Limit) => resetText(l, now)
   const five = $derived(current(top?.limits?.five_h)?.pct)
-
-  /** "Opus 5.5" from the statusLine, or from an id like "claude-opus-5-5". */
-  function shortModel(s: Session): string | null {
-    if (s.model) return s.model
-    // Anchored, so a date suffix (claude-sonnet-4-20250514) is never read as a minor version.
-    const m = s.model_id?.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/)
-    if (!m) return s.model_id
-    const name = m[1][0].toUpperCase() + m[1].slice(1)
-    return `${name} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
-  }
-
-  function elapsed(ms: number): string {
-    const s = Math.max(0, Math.floor(ms / 1000))
-    if (s < 60) return `${s}s`
-    if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
-    return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`
-  }
-
-  /** 12400 → "12.4k". */
-  function count(n: number): string {
-    if (n < 1000) return `${n}`
-    // 999 950 rounds to 1000k: show it as 1M.
-    if (n < 999_950) return `${+(n / 1e3).toFixed(1)}k`
-    return `${+(n / 1e6).toFixed(1)}M`
-  }
-
-  function resets(l: Limit): string | null {
-    if (l.resets_at == null) return null
-    const min = Math.ceil((l.resets_at * 1000 - now) / 60_000)
-    if (min < 60) return `resets in ${min}m`
-    if (min < 1440) return `resets in ${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m`
-    // English UI, 24 h clock: fits the column in any locale.
-    const at = new Date(l.resets_at * 1000)
-    return `resets ${at.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
-  }
-
-  function usd(s: Session): string | null {
-    if (s.cost_usd == null) return null
-    return s.cost_usd > 0 && s.cost_usd < 0.01 ? '<$0.01' : `$${s.cost_usd.toFixed(2)}`
-  }
 
   // Card: `open` puts it on screen (the window grows to it); `unfolded` then
   // runs the unfold, so the window is already big enough when it starts.
@@ -593,8 +527,12 @@
         >
           <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 6.5 5 3.5 8 6.5" /></svg>
         </button>
-        <!-- The Details window arrives in #15. -->
-        <button class="btn" disabled title="Details · coming soon">Details</button>
+        <button
+          class="btn"
+          onmousedown={(e) => e.stopPropagation()}
+          onclick={() => invoke('open_details', { sessionId: s.session_id })}
+          title="All sessions, tools and tokens">Details</button
+        >
       </div>
     </div>
   </div>

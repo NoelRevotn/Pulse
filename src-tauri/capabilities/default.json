@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "the bar: events from Rust and dragging the pill",
+  "description": "the bar and Details: events from Rust and dragging the pill",
   "windows": [
-    "main"
+    "main",
+    "details"
   ],
   "permissions": [
     "core:default",

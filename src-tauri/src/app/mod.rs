@@ -3,6 +3,7 @@
 //! `~/.pulse/sessions` with a file watcher and remembers where it was dragged.
 //! The automatic lifecycle (#11) and visibility controls (#12) come later.
 
+pub mod details;
 pub mod launch;
 pub mod visibility;
 
@@ -227,7 +228,10 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
             }
             waiting = now_waiting;
             let close;
-            (idle_since, close) = countdown(shown.iter().any(|s| !s.inactive), idle_since, now);
+            // An open Details window keeps the app up: the user is reading it.
+            let in_use = app.get_webview_window("details").is_some();
+            (idle_since, close) =
+                countdown(in_use || shown.iter().any(|s| !s.inactive), idle_since, now);
             if close {
                 let _ = app.emit("closing", ());
                 std::thread::sleep(LEAVE_ANIMATION);
