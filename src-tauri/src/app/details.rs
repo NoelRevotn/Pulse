@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::process::Command;
-use tauri::{AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const LABEL: &str = "details";
 
@@ -46,7 +46,7 @@ pub async fn open_details(
         .inner_size(820.0, 540.0)
         .min_inner_size(640.0, 420.0)
         .center()
-        .theme(Some(Theme::Dark))
+        .theme(super::window_theme())
         .build()
         .map(|w| forward(&w))
         .map_err(|e| e.to_string())

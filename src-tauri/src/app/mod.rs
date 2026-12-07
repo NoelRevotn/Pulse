@@ -8,8 +8,9 @@ mod ghost;
 pub mod launch;
 pub mod visibility;
 
-use crate::settings::{self, Settings};
+use crate::settings::{self, Settings, ThemeMode};
 use crate::state::{self, Shown};
+use crate::theme::{self, Theme};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -271,6 +272,7 @@ pub fn get_settings() -> Settings {
 #[tauri::command]
 pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
     let settings = settings.checked();
+    let old_theme = settings::current().theme;
     let old = settings::current().shortcut;
     let new_shortcut = settings.shortcut != old;
     if new_shortcut {
@@ -287,7 +289,49 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, Stri
         }
     };
     let _ = app.emit("settings", &saved);
+    if saved.theme != old_theme {
+        apply_theme(&app);
+    }
     Ok(saved)
+}
+
+/// The native side of the windows (title bar, scrollbars): dark, or the
+/// system's.
+pub fn window_theme() -> Option<tauri::Theme> {
+    match settings::current().theme {
+        ThemeMode::Dark => Some(tauri::Theme::Dark),
+        ThemeMode::System => None,
+    }
+}
+
+/// The colors on screen now: dark, or with System the system's mode.
+fn theme_now(app: &AppHandle) -> Theme {
+    let system = app.get_webview_window("main").and_then(|w| w.theme().ok());
+    theme_for(system)
+}
+
+/// `system`: the system's mode, if known.
+fn theme_for(system: Option<tauri::Theme>) -> Theme {
+    let dark = match settings::current().theme {
+        ThemeMode::Dark => true,
+        ThemeMode::System => system != Some(tauri::Theme::Light),
+    };
+    theme::load(dark)
+}
+
+/// For a window that opens later.
+#[tauri::command]
+pub fn get_theme(app: AppHandle) -> Theme {
+    theme_now(&app)
+}
+
+/// Brings every window in line with the theme setting and sends them the colors.
+fn apply_theme(app: &AppHandle) {
+    let native = window_theme();
+    for window in app.webview_windows().values() {
+        let _ = window.set_theme(native);
+    }
+    let _ = app.emit("theme", theme_now(app));
 }
 
 /// Forgets where the pill was dragged: back to the top center of the main
@@ -373,6 +417,17 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // Visibility first: it reads the fullscreen state before a waiting
     // session can ask to show the pill.
     visibility::start(app.handle());
+    apply_theme(app.handle());
+    // The system switching light and dark: with System, the colors follow.
+    let handle = app.handle().clone();
+    window.on_window_event(move |event| {
+        // The event's own theme: the window's may not have caught up yet.
+        if let WindowEvent::ThemeChanged(system) = event
+            && settings::current().theme == ThemeMode::System
+        {
+            let _ = handle.emit("theme", theme_for(Some(*system)));
+        }
+    });
     watch_sessions(app.handle().clone(), pulse_dir.join("sessions"))?;
     Ok(())
 }

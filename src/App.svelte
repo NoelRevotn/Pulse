@@ -629,7 +629,7 @@
   }
 
   .pill {
-    --c: #8494a6; /* the status color */
+    --c: var(--grey); /* the status color */
     /* The entrance's rings and flash: the status color, or the brand cyan
        where the status is a grey that would barely show. */
     --glow: var(--c);
@@ -643,7 +643,7 @@
     padding: 0 14px 0 4px;
     box-sizing: border-box;
     color: var(--text);
-    font: 500 calc(12.5px * var(--z, 1))/1 Inter, sans-serif;
+    font: 500 calc(12.5px * var(--z, 1))/1 var(--font-ui);
     white-space: nowrap;
   }
   /* The surface is its own layer, so the entrance can stretch it from a
@@ -657,12 +657,12 @@
     border-radius: 16px;
     background: var(--glass);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.06),
-      0 4px 14px rgba(0, 0, 0, 0.35);
+      inset 0 1px 0 var(--edge-color),
+      0 4px 14px var(--shade);
     transition: border-color 0.15s;
   }
   .pill:hover::before {
-    border-color: #34404f;
+    border-color: var(--strong);
   }
   .thinking,
   .compacting {
@@ -686,7 +686,7 @@
   .pill.alerting::before {
     border-color: var(--c);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      inset 0 1px 0 var(--edge-color),
       0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent),
       0 0 12px color-mix(in srgb, var(--c) 50%, transparent);
     transition:
@@ -743,7 +743,7 @@
   }
 
   .mono {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
     font-size: calc(11.5px * var(--z, 1));
     font-variant-numeric: tabular-nums;
   }
@@ -770,10 +770,10 @@
     background: var(--accent);
   }
   .meter.warn i {
-    background: var(--amber);
+    background: var(--fill-amber);
   }
   .meter.high i {
-    background: var(--red);
+    background: var(--fill-red);
   }
 
   /* Hover card: the pill stays as its header; a surface grows from the
@@ -790,7 +790,7 @@
     height: var(--ch);
     transform: translateX(-50%);
     color: var(--text);
-    font: 500 calc(12.5px * var(--z, 1))/1.3 Inter, sans-serif;
+    font: 500 calc(12.5px * var(--z, 1))/1.3 var(--font-ui);
     text-align: left;
   }
   .card .surf {
@@ -806,8 +806,8 @@
     border-radius: 16px;
     background: var(--glass);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.06),
-      0 4px 14px rgba(0, 0, 0, 0.35);
+      inset 0 1px 0 var(--edge-color),
+      0 4px 14px var(--shade);
   }
   .card.unfolded .surf {
     left: 50%;
@@ -891,7 +891,7 @@
     display: block;
     margin-bottom: 6px;
     color: var(--dim);
-    font: 600 calc(10px * var(--z, 1)) Inter, sans-serif;
+    font: 600 calc(10px * var(--z, 1)) var(--font-ui);
     letter-spacing: 0.08em;
   }
   .k {
@@ -923,10 +923,10 @@
     background: var(--accent);
   }
   .bar.warn i {
-    background: var(--amber);
+    background: var(--fill-amber);
   }
   .bar.high i {
-    background: var(--red);
+    background: var(--fill-red);
   }
   .line {
     display: flex;
@@ -1015,7 +1015,7 @@
     border-radius: 8px;
     background: var(--border);
     color: var(--text);
-    font: 600 calc(12px * var(--z, 1)) Inter, sans-serif;
+    font: 600 calc(12px * var(--z, 1)) var(--font-ui);
     cursor: pointer;
   }
   .btn:disabled {
@@ -1070,13 +1070,13 @@
     place-items: center;
     padding: 0;
     /* Lighter than the pill's edge: alone below it, it must stand out on dark apps. */
-    border: 1px solid #34404f;
+    border: 1px solid var(--strong);
     border-radius: 50%;
     background: var(--glass);
     /* Small enough to end inside the window's bottom edge. */
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.06),
-      0 1px 2px rgba(0, 0, 0, 0.5);
+      inset 0 1px 0 var(--edge-color),
+      0 1px 2px var(--shade-strong);
     color: var(--muted);
     cursor: pointer;
     opacity: 0;
@@ -1102,7 +1102,7 @@
   }
   .hide:hover {
     color: var(--text);
-    border-color: #4a5768;
+    border-color: var(--stronger);
   }
   .hide svg {
     width: 10px;
@@ -1129,14 +1129,14 @@
     cursor: pointer;
   }
   .more:hover {
-    background: #34404f;
+    background: var(--strong);
   }
   .waiting-count {
     margin-left: 4px;
   }
   .more.alert {
-    background: var(--amber);
-    color: #10141a;
+    background: var(--fill-amber);
+    color: var(--on-amber);
   }
 
   /* Only the capsule is shown: the right padding meant for the metrics would off-center it. */
@@ -1269,7 +1269,7 @@
     15% {
       border-color: var(--glow);
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.06),
+        inset 0 1px 0 var(--edge-color),
         0 0 0 1px color-mix(in srgb, var(--glow) 50%, transparent),
         0 0 9px color-mix(in srgb, var(--glow) 55%, transparent);
     }

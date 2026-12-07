@@ -24,16 +24,16 @@
     position: fixed;
     inset: 1px;
     box-sizing: border-box;
-    border: 1.5px dashed rgba(230, 237, 245, 0.35);
+    border: 1.5px dashed color-mix(in srgb, var(--text) 35%, transparent);
     border-radius: 16px;
-    background: rgba(34, 211, 238, 0.04);
+    background: color-mix(in srgb, var(--accent) 4%, transparent);
     transition:
       border-color 0.12s,
       background 0.12s;
   }
   .near {
     border-style: solid;
-    border-color: #22d3ee;
-    background: rgba(34, 211, 238, 0.16);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
   }
 </style>

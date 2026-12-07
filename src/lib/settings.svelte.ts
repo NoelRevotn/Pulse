@@ -5,6 +5,8 @@ import { listen } from '@tauri-apps/api/event'
 
 export type Sound = 'chord' | 'soft' | 'low' | 'off'
 export type Settings = {
+  theme: 'dark' | 'system'
+  font: 'inter' | 'geist' | 'plex' | 'system'
   cost: 'limit_pct' | 'usd' | 'hidden'
   text_size: 'small' | 'normal' | 'large'
   card_layout: 'sections' | 'bars' | 'tiles_first'
@@ -24,6 +26,8 @@ const MAC = navigator.userAgent.includes('Mac')
 
 /** Until Rust answers: the same defaults as there. */
 export const settings: Settings = $state({
+  theme: 'dark',
+  font: 'inter',
   cost: 'limit_pct',
   text_size: 'normal',
   card_layout: 'sections',
@@ -42,17 +46,31 @@ export const settings: Settings = $state({
 /** Text size as a scale on the bar's and Details' font sizes. */
 export const ZOOM: Record<Settings['text_size'], number> = { small: 0.92, normal: 1, large: 1.12 }
 
+/** Text and number fonts per choice; all bundled but the system's. */
+const FONTS: Record<Settings['font'], [string, string]> = {
+  inter: ['Inter', "'JetBrains Mono'"],
+  geist: ["'Geist Sans'", "'Geist Mono'"],
+  plex: ["'IBM Plex Sans'", "'IBM Plex Mono'"],
+  system: ["'Segoe UI Variable Text', 'Segoe UI', -apple-system, system-ui", "'Cascadia Code', 'SF Mono', Menlo, Consolas"],
+}
+function update(s: Settings) {
+  Object.assign(settings, s)
+  const [ui, mono] = FONTS[settings.font] ?? FONTS.inter
+  document.documentElement.style.setProperty('--font-ui', `${ui}, sans-serif`)
+  document.documentElement.style.setProperty('--font-mono', `${mono}, monospace`)
+}
+
 /** Loads them and follows changes; returns the unlisten. */
 export function followSettings() {
-  const unlisten = listen<Settings>('settings', (e) => Object.assign(settings, e.payload))
-  unlisten.then(() => invoke<Settings>('get_settings')).then((s) => Object.assign(settings, s))
+  const unlisten = listen<Settings>('settings', (e) => update(e.payload))
+  unlisten.then(() => invoke<Settings>('get_settings')).then(update)
   return () => unlisten.then((f) => f())
 }
 
 /** Saves a change. Rejects with the reason when Rust refuses it (a taken shortcut). */
 export async function change(patch: Partial<Settings>) {
   const next = { ...$state.snapshot(settings), ...patch }
-  Object.assign(settings, await invoke<Settings>('set_settings', { settings: next }))
+  update(await invoke<Settings>('set_settings', { settings: next }))
 }
 
 /** "Ctrl+Alt+KeyP" → "Ctrl+Alt+P", with Mac symbols on a Mac. */
