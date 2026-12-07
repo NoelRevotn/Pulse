@@ -32,6 +32,20 @@
     }
   }
 
+  // Low-end mode: WebView2 only (Windows). It applies when the bar starts, so
+  // a restart is offered while the setting differs from the running bar.
+  const WIN = navigator.userAgent.includes('Windows')
+  let lowEndRunning: boolean | null = $state(null)
+  if (WIN) invoke<boolean>('low_end_running').then((v) => (lowEndRunning = v))
+  async function restart() {
+    error = null
+    try {
+      await invoke('restart')
+    } catch (e) {
+      error = `Could not restart Pulse: ${e}`
+    }
+  }
+
   // Thresholds: typed values, saved once the pair makes sense.
   type Pair = 'ctx' | 'limit'
   let draft = $state({
@@ -231,6 +245,24 @@
       </div>
     </div>
   </div>
+
+  {#if WIN}
+    <div class="group" data-g="Performance">
+      <div class="gh"><span class="K">Performance</span><span class="gd">For older or low-memory computers.</span></div>
+      <div class="row">
+        <div>
+          <div class="t">Low-end mode</div>
+          <div class="d">About 17 MB less memory: the processor draws instead of the graphics card. Applies when Pulse restarts.</div>
+        </div>
+        <div class="inline">
+          {#if lowEndRunning !== null && lowEndRunning !== settings.low_end}
+            <button class="btn" onclick={restart}>Restart now</button>
+          {/if}
+          {@render sw(settings.low_end, 'Low-end mode', () => set({ low_end: !settings.low_end }))}
+        </div>
+      </div>
+    </div>
+  {/if}
 {:else if section === 'alerts'}
   <div class="group" data-g="When">
     <div class="gh"><span class="K">When</span><span class="gd">Each one on or off.</span></div>

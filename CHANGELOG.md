@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Low-end mode** (Settings › Look › Performance, Windows): the bar draws without the graphics card, about 17 MB less memory, with the same look and animations. **Restart now** applies it at once.
+
 ### Fixed
 
 - With several tools running in parallel, the pill stays Running until the last one ends, instead of showing Thinking when the first one finishes.
