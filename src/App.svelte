@@ -165,6 +165,14 @@
   let leaving = $state(false)
   /** First data is in and painted: play the entrance (started earlier, it ran unseen). */
   let entered = $state(false)
+  /** The entrance's 0.9 s: figures made later (after an alert, a timer) must not replay it. */
+  let arriving = $state(false)
+  $effect(() => {
+    arriving = entered
+    if (!entered) return
+    const t = setTimeout(() => (arriving = false), 900)
+    return () => clearTimeout(t)
+  })
   let now = $state(Date.now())
   let frame: HTMLElement
   /** A session the user picked; null follows the one that most needs them. */
@@ -485,6 +493,7 @@
     class:working={top && !top.inactive && WORKING.includes(top.status)}
     class:empty={!top}
     class:entered
+    class:arriving
     class:leaving
     class:open
     class:alerting={alert != null && !ending}
@@ -1335,7 +1344,9 @@
     .pill.entered .seed {
       animation: seed 0.9s linear both;
     }
-    .pill.entered > :not(.seed) {
+    .pill.entered > :not(.seed),
+    /* `.stats` has no box (display: contents), so its opacity never reaches the figures. */
+    .pill.arriving > .stats > * {
       animation: content-in 0.9s linear both;
     }
     /* Out, 0.6 s: the content fades, the surface draws back to the rings,
@@ -1349,7 +1360,8 @@
     .pill.leaving .seed {
       animation: seed-out 0.6s linear both;
     }
-    .pill.leaving > :not(.seed) {
+    .pill.leaving > :not(.seed),
+    .pill.leaving > .stats > * {
       animation: content-out 0.6s linear both;
     }
     /* An alert going, the other way round: its glow fades (::before's
