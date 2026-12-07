@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With several sessions, a usage-limit alert no longer repeats on every update. The account's 5h and 7d limits now use the highest current value across sessions.
 - Clicking the pill without dragging no longer stops the card from opening.
 - Leaving the card and coming back while it folds no longer reopens it at once. It finishes closing, and the card opens again after the usual rest on the pill. A slip under 300 ms still keeps it open.
+- Switching from an inactive session back to an active one with the wheel opens the card again, without leaving and re-entering the pill.
 
 ### Changed
 
