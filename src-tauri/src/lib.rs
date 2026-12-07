@@ -27,6 +27,8 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             app::sessions,
+            app::set_order,
+            app::dismiss_session,
             app::fit,
             app::visibility::hide,
             app::card_up,

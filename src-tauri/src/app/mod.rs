@@ -261,6 +261,21 @@ pub fn sessions() -> Vec<Shown> {
         .unwrap_or_default()
 }
 
+/// Sets the sessions' order from Details, most important first. The bar
+/// sees the change like a session's and sends the new list.
+#[tauri::command]
+pub fn set_order(ids: Vec<String>) -> Result<(), String> {
+    let dir = state::sessions_dir().ok_or("No home folder")?;
+    state::set_order(&dir, ids).map_err(|e| e.to_string())
+}
+
+/// Hides a session until it shows newer activity.
+#[tauri::command]
+pub fn dismiss_session(agent: String, session_id: String) -> Result<(), String> {
+    let dir = state::sessions_dir().ok_or("No home folder")?;
+    state::dismiss(&dir, &agent, &session_id).map_err(|e| e.to_string())
+}
+
 /// The settings now.
 #[tauri::command]
 pub fn get_settings() -> Settings {

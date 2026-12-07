@@ -7,6 +7,7 @@
 pub mod models;
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -396,31 +397,110 @@ pub fn git_branch(cwd: &Path) -> Option<String> {
     (head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit())).then(|| head[..7].to_string())
 }
 
-/// Sessions still open (not ended), the one that most needs the user first:
-/// waiting on them, then working, then done, then ready; the latest change
-/// breaks ties. Inactive sessions go last, so a forgotten one does not hold
-/// the pill. Unreadable files are skipped.
-pub fn active_sessions(dir: &Path, now_ms: u64, inactive_after_ms: u64) -> Vec<Shown> {
+/// The user's order and removals, set in Details. Kept in the sessions
+/// folder so a change refreshes the bar like a session does, and named
+/// without `.json` so it is never read as a session.
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct View {
+    /// Session ids, most important first. Breaks ties within a status.
+    pub order: Vec<String>,
+    /// Removed sessions, with their last activity then: hidden until newer.
+    pub dismissed: BTreeMap<String, u64>,
+}
+
+const VIEW_FILE: &str = "view";
+
+impl View {
+    /// A missing or broken file is an empty view.
+    pub fn load(dir: &Path) -> View {
+        fs::read(dir.join(VIEW_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// Saves it, dropping ids whose session file is gone.
+    fn save(mut self, dir: &Path) -> io::Result<()> {
+        let live: std::collections::HashSet<String> = read_sessions(dir)
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
+        self.order.retain(|id| live.contains(id));
+        self.dismissed.retain(|id, _| live.contains(id));
+        fs::create_dir_all(dir)?;
+        write_atomic(&dir.join(VIEW_FILE), &serde_json::to_vec_pretty(&self)?)
+    }
+}
+
+/// Sets the order from Details, most important first. Sessions not in
+/// `ids` (removed ones, for now) keep their places after them.
+pub fn set_order(dir: &Path, ids: Vec<String>) -> io::Result<()> {
+    let mut view = View::load(dir);
+    let before = std::mem::take(&mut view.order);
+    for id in ids.into_iter().chain(before) {
+        if is_safe_id(&id) && !view.order.contains(&id) {
+            view.order.push(id);
+        }
+    }
+    view.save(dir)
+}
+
+/// Hides a session until it shows newer activity (a stuck or dead one).
+pub fn dismiss(dir: &Path, agent: &str, session_id: &str) -> io::Result<()> {
+    let at = last_activity(&Session::load(dir, agent, session_id)?);
+    let mut view = View::load(dir);
+    view.dismissed.insert(session_id.to_string(), at);
+    view.save(dir)
+}
+
+/// Every readable session file. Unreadable files are skipped.
+fn read_sessions(dir: &Path) -> Vec<Session> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut sessions: Vec<Shown> = entries
+    entries
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| serde_json::from_slice::<Session>(&fs::read(e.path()).ok()?).ok())
+        .collect()
+}
+
+/// Sessions still open (not ended) and not removed, the one that most needs
+/// the user first: waiting on them, then working, then done, then ready;
+/// then the user's order, then the latest change. Inactive sessions go last,
+/// so a forgotten one does not hold the pill.
+pub fn active_sessions(dir: &Path, now_ms: u64, inactive_after_ms: u64) -> Vec<Shown> {
+    let view = View::load(dir);
+    let mut sessions: Vec<Shown> = read_sessions(dir)
+        .into_iter()
         .filter(|s| s.status != Status::Idle && !s.session_id.is_empty())
-        .map(|mut s| {
-            let inactive = now_ms.saturating_sub(last_activity(&s)) >= inactive_after_ms;
+        .filter_map(|mut s| {
+            let last = last_activity(&s);
+            if view
+                .dismissed
+                .get(&s.session_id)
+                .is_some_and(|&at| last <= at)
+            {
+                return None;
+            }
+            let inactive = now_ms.saturating_sub(last) >= inactive_after_ms;
             // Only active sessions get a card, so only they need their branch.
             if s.branch.is_none() && !inactive {
                 s.branch = s.cwd.as_deref().and_then(|c| git_branch(Path::new(c)));
             }
-            Shown {
+            Some(Shown {
                 inactive,
                 session: s,
-            }
+            })
         })
         .collect();
+    let place = |id: &str| {
+        view.order
+            .iter()
+            .position(|o| o == id)
+            .unwrap_or(usize::MAX)
+    };
     let urgency = |s: &Session| match s.status {
         Status::Waiting => 0,
         Status::Thinking | Status::Running | Status::Compacting => 1,
@@ -429,7 +509,12 @@ pub fn active_sessions(dir: &Path, now_ms: u64, inactive_after_ms: u64) -> Vec<S
     };
     sessions.sort_by_key(|s| {
         let s_ = &s.session;
-        (s.inactive, urgency(s_), std::cmp::Reverse(s_.updated_at))
+        (
+            s.inactive,
+            urgency(s_),
+            place(&s_.session_id),
+            std::cmp::Reverse(s_.updated_at),
+        )
     });
     sessions
 }
@@ -522,6 +607,81 @@ mod tests {
         .unwrap();
         assert_eq!(git_branch(&repo), None, "not a branch, not a commit");
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    fn ids(shown: &[Shown]) -> Vec<&str> {
+        shown
+            .iter()
+            .map(|s| s.session.session_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_users_order_breaks_ties_but_never_beats_urgency() {
+        let dir = temp_dir("order");
+        let now = now_ms();
+        for (id, status) in [
+            ("a", Status::Ready),
+            ("b", Status::Ready),
+            ("w", Status::Waiting),
+        ] {
+            let mut s = Session::new("claude", id, now);
+            s.status = status;
+            s.save(&dir).unwrap();
+        }
+        set_order(
+            &dir,
+            vec![
+                "b".into(),
+                "a".into(),
+                "a".into(),
+                "../x".into(),
+                "w".into(),
+            ],
+        )
+        .unwrap();
+        let shown = active_sessions(&dir, now, INACTIVE_AFTER_MS);
+        assert_eq!(ids(&shown), ["w", "b", "a"]);
+        // Kept as given, without repeats, unsafe ids or gone sessions.
+        assert_eq!(View::load(&dir).order, ["b", "a", "w"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_removed_session_comes_back_only_with_newer_activity() {
+        let dir = temp_dir("dismiss");
+        let now = now_ms();
+        let mut s = Session::new("claude", "s", now - 1000);
+        s.status = Status::Thinking;
+        s.save(&dir).unwrap();
+        dismiss(&dir, "claude", "s").unwrap();
+        assert!(active_sessions(&dir, now, INACTIVE_AFTER_MS).is_empty());
+        // The same state written again (a statusLine render) keeps it hidden.
+        s.save(&dir).unwrap();
+        assert!(active_sessions(&dir, now, INACTIVE_AFTER_MS).is_empty());
+        // A hook: new activity.
+        update(&dir, "claude", "s", now, |s| s.apply(Event::Stop, now)).unwrap();
+        assert_eq!(ids(&active_sessions(&dir, now, INACTIVE_AFTER_MS)), ["s"]);
+        assert!(dismiss(&dir, "claude", "missing").is_err());
+        // A session whose file is gone is dropped from the view on the next save.
+        dismiss(&dir, "claude", "s").unwrap();
+        fs::remove_file(dir.join("claude-s.json")).unwrap();
+        set_order(&dir, vec![]).unwrap();
+        assert_eq!(View::load(&dir), View::default());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_view_file_is_ignored() {
+        let dir = temp_dir("view");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(VIEW_FILE), b"{\"order\": 7").unwrap();
+        let mut s = Session::new("claude", "s", now_ms());
+        s.status = Status::Ready;
+        s.save(&dir).unwrap();
+        assert_eq!(View::load(&dir), View::default());
+        assert_eq!(active_sessions(&dir, now_ms(), INACTIVE_AFTER_MS).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn temp_dir(name: &str) -> PathBuf {

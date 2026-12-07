@@ -3,6 +3,7 @@
 export type Status = 'ready' | 'thinking' | 'running' | 'waiting' | 'compacting' | 'done' | 'idle'
 // The fields the UI uses; see `Session` in src-tauri/src/state/mod.rs.
 export type Session = {
+  agent: string
   session_id: string
   status: Status
   status_detail: string | null
