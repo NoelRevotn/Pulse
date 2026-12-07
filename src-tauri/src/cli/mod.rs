@@ -294,19 +294,25 @@ struct Manifest {
 #[derive(Serialize, Debug)]
 pub struct Done {
     pub backup: Option<String>,
+    /// A new copy of Pulse replaced the installed one.
+    pub updated: bool,
 }
 
 /// Installs this copy, backs up the settings, and adds Pulse to them.
 pub fn apply_setup(paths: &Paths) -> Result<Done, String> {
     // Read first: a broken file stops setup before anything is written.
     let current = read(&paths.settings)?;
+    let updated = !this_exe_is(&paths.bin());
     install_binary(&paths.bin())?;
     let (bytes, map) = match current {
         Some((b, m)) => (Some(b), m),
         None => (None, Map::new()),
     };
     if is_set_up(&map) {
-        return Ok(Done { backup: None });
+        return Ok(Done {
+            backup: None,
+            updated,
+        });
     }
     // The copy first: nothing is written to the settings without it.
     let backup = match &bytes {
@@ -342,6 +348,7 @@ pub fn apply_setup(paths: &Paths) -> Result<Done, String> {
         .map_err(|e| format!("{} could not be written: {e}", paths.settings.display()))?;
     Ok(Done {
         backup: backup.map(|b| b.display().to_string()),
+        updated,
     })
 }
 

@@ -38,6 +38,16 @@ pub enum Status {
     Idle,
 }
 
+impl Status {
+    /// Mid-turn: `WORKING` in src/lib/session.ts.
+    pub fn working(self) -> bool {
+        matches!(
+            self,
+            Status::Thinking | Status::Running | Status::Waiting | Status::Compacting
+        )
+    }
+}
+
 /// What happened, already translated from the agent's own event names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -55,8 +65,17 @@ pub enum Event {
     WaitingForUser,
     Compacting,
     Stop,
+    /// The user cut the turn short (Esc, a rejected permission): Claude sends
+    /// no `Stop` then. Seen in the transcript.
+    Interrupted,
+    /// The prompt sat idle a while (`idle_prompt`): a turn still "working"
+    /// was cut short unseen. Not while waiting on a permission.
+    Idle,
     SessionEnd,
 }
+
+/// `Session::status_detail` of a turn the user cut short: Done, no alert.
+pub const INTERRUPTED: &str = "interrupted";
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
@@ -180,6 +199,14 @@ impl Session {
 
     /// The status map: how each normalized event moves the session.
     pub fn apply(&mut self, event: Event, now_ms: u64) {
+        let cut = match event {
+            Event::Interrupted => self.status.working(),
+            Event::Idle => matches!(self.status, Status::Thinking | Status::Running),
+            _ => true,
+        };
+        if !cut {
+            return; // nothing left to cut short
+        }
         self.status_detail = None;
         // A turn's start or end: nothing of the last one is still running.
         if !matches!(
@@ -229,6 +256,10 @@ impl Session {
             Event::WaitingForUser => Status::Waiting,
             Event::Compacting => Status::Compacting,
             Event::Stop => Status::Done,
+            Event::Interrupted | Event::Idle => {
+                self.status_detail = Some(INTERRUPTED.into());
+                Status::Done
+            }
             Event::SessionEnd => Status::Idle,
         };
         self.updated_at = now_ms;
@@ -1117,8 +1148,7 @@ mod tests {
         assert_eq!(s.status, Status::Thinking);
         // A turn cut short with a call open: the next turn starts clean.
         s.apply(start("Bash", "c"), 7);
-        s.apply(Event::Stop, 8);
-        s.apply(Event::PromptSubmitted, 9);
+        s.apply(Event::Interrupted, 8);
         assert!(s.open_tools.is_empty());
     }
 

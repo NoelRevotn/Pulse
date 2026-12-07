@@ -38,6 +38,7 @@ fn every_hook_is_silent_and_exits_zero() {
         ("PreToolUse", "pre-tool-use"),
         ("PermissionRequest", "permission-request"),
         ("Notification", "notification"),
+        ("Notification", "notification-idle"),
         ("PostToolUse", "post-tool-use"),
         ("SubagentStop", "subagent-stop"),
         ("Stop", "stop"),
@@ -67,6 +68,12 @@ fn every_hook_is_silent_and_exits_zero() {
             payload.to_string(),
         ));
     }
+    // Idle at the prompt in a session Pulse never saw: nothing to cut short.
+    runs.push((
+        "idle, unknown session".into(),
+        vec!["hook", "claude", "Notification"],
+        r#"{"session_id":"s-unseen","notification_type":"idle_prompt"}"#.into(),
+    ));
     // Bad input must be just as quiet.
     runs.push((
         "bad json".into(),

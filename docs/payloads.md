@@ -27,7 +27,7 @@ All hook payloads carry `session_id`, `transcript_path`, `cwd`,
 | `UserPromptSubmit` | Running | `prompt` ⚠️ |
 | `PreToolUse` | Running + current tool | `tool_name`, `tool_use_id`, `tool_input` ⚠️, `mcp_server` (MCP tools) |
 | `PermissionRequest` | Waiting | `tool_name`, `tool_input` ⚠️, `permission_suggestions` |
-| `Notification` | Waiting | `notification_type` (`permission_prompt`), `message` |
+| `Notification` | Waiting; `idle_prompt` ends a turn left working | `notification_type` (`permission_prompt`, `idle_prompt`), `message` |
 | `PostToolUse` | Running, tool timing | `tool_name`, `duration_ms`, `tool_input` ⚠️, `tool_response` ⚠️ |
 | `Stop` | Done | `stop_hook_active`, `background_tasks[]`, `session_crons[]`, `last_assistant_message` ⚠️ |
 | `SubagentStop` | Subagent finished | `agent_id`, `agent_type`, `agent_transcript_path`, `last_assistant_message` ⚠️ (terminal only) |
@@ -114,6 +114,32 @@ evidence, and the self-check only covers Claude Code versions the terminal runs.
 terminal statusLine render also checks this resolution against Claude's own %
 (`~/.pulse/models.json`, `checks`), and a single mismatch turns the `evidence`
 tier off for that model on that Claude Code version.
+
+## Interrupts: read from the transcript's shape
+
+Claude Code fires **no hook** when the user presses Esc or rejects a
+permission: no `Stop`, so the pill would stay working. It does append a line
+to the transcript. Across 16 real interrupts (2.1.308 to 2.1.337, terminal and
+desktop app), that line was always a `user` line whose content is a list of
+`text` blocks, with no `permissionMode` or `promptSource`:
+
+| Main-conversation line | Shape |
+|---|---|
+| Terminal prompt | `user`, content a plain string |
+| Desktop-app prompt | `user`, content `text` blocks, **with** `permissionMode`, `promptSource` |
+| Tool result, rejected permission | `user`, content `tool_result` blocks |
+| **Interrupt** | `user`, content `text` blocks, **without** them |
+
+While a session is working, the bar watches its transcript. On a change it
+reads the last main-conversation line's **shape only**: `type`, `isSidechain`,
+`isMeta`, whether `permissionMode` or `promptSource` exist, the blocks'
+`type`, and `timestamp` (an interrupt from before the turn's prompt is
+ignored). Serde skips every text field: no prompt or reply is kept, logged or
+compared. An interrupted turn shows **Interrupted**, with no "finished" alert.
+
+This format is not a documented contract. If it changes, `Notification`
+`idle_prompt` (sent after about a minute at the prompt) still ends a turn left
+in Thinking or Running, never one waiting on a permission.
 
 ## Terminal vs desktop app
 
