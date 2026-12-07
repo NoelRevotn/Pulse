@@ -59,6 +59,7 @@ Prerequisites: [Node.js](https://nodejs.org/) LTS, [Rust](https://rustup.rs/) st
 npm install
 npm run tauri dev      # run the app with hot reload
 npm run check          # type-check the UI
+npm run install:local  # build a release and run it as your installed Pulse (~/.pulse/bin)
 cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
