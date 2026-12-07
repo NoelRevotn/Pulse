@@ -100,10 +100,17 @@ fn paths() -> Result<Paths, String> {
 fn apply(mode: Mode, delete_all: bool) -> Result<Outcome, String> {
     let paths = paths()?;
     match mode {
-        Mode::Setup => apply_setup(&paths).map(|d| Outcome {
-            backup: d.backup,
-            deleted: false,
-        }),
+        Mode::Setup => {
+            let done = apply_setup(&paths)?;
+            // A bar from the old copy would run old code until it closed.
+            if done.updated {
+                launch::restart_bar(&paths.pulse_dir, &paths.bin());
+            }
+            Ok(Outcome {
+                backup: done.backup,
+                deleted: false,
+            })
+        }
         Mode::Uninstall => {
             apply_uninstall(&paths)?;
             // Its hooks are gone: a bar still running would only go stale.
@@ -128,8 +135,9 @@ fn setup_plan(mode: Mode) -> Result<Plan, String> {
     }
 }
 
+/// Async: off the window's thread, which closing a bar (up to 3 s) would freeze.
 #[tauri::command]
-fn setup_apply(mode: Mode, delete_all: bool) -> Result<Outcome, String> {
+async fn setup_apply(mode: Mode, delete_all: bool) -> Result<Outcome, String> {
     apply(mode, delete_all)
 }
 

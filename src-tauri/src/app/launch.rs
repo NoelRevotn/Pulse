@@ -95,6 +95,16 @@ pub fn stop_bar(pulse_dir: &Path) {
     }
 }
 
+/// After an update: a bar still running the old copy closes, and `exe`
+/// (the new one) opens it again. Nothing if no bar was running.
+pub fn restart_bar(pulse_dir: &Path, exe: &Path) {
+    if lock(pulse_dir).is_some() {
+        return; // none running
+    }
+    stop_bar(pulse_dir);
+    let _ = spawn_detached(exe);
+}
+
 /// True if process `pid` runs a program named pulse.
 fn is_pulse(pid: u32) -> bool {
     #[cfg(windows)]
