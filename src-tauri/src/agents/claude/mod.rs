@@ -2,7 +2,7 @@
 //! Hooks live here (#6), the statusLine in `statusline.rs` (#7); the transcript comes in #8.
 //! Payload fields are documented in `docs/payloads.md`.
 
-mod statusline;
+pub(crate) mod statusline;
 mod transcript;
 pub use statusline::statusline;
 

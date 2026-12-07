@@ -14,8 +14,8 @@ import '@fontsource/ibm-plex-sans/latin-500.css'
 import '@fontsource/ibm-plex-sans/latin-600.css'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 
-// One page, three windows: the bar, Details (?view=details) and the snap
-// point placeholder (?view=ghost). Loaded apart,
+// One page, four windows: the bar, Details (?view=details), the snap point
+// placeholder (?view=ghost) and setup (?view=setup). Loaded apart,
 // so each window gets only its own global styles.
 followTheme()
 
@@ -25,7 +25,9 @@ const view =
     ? import('./Details.svelte')
     : name === 'ghost'
       ? import('./Ghost.svelte')
-      : import('./App.svelte')
+      : name === 'setup'
+        ? import('./Setup.svelte')
+        : import('./App.svelte')
 
 export default view.then(({ default: View }) =>
   mount(View, { target: document.getElementById('app')! }),

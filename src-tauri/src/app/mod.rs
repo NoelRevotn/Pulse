@@ -306,7 +306,11 @@ pub fn window_theme() -> Option<tauri::Theme> {
 
 /// The colors on screen now: dark, or with System the system's mode.
 fn theme_now(app: &AppHandle) -> Theme {
-    let system = app.get_webview_window("main").and_then(|w| w.theme().ok());
+    // The bar, or the setup window when it runs alone.
+    let system = ["main", "setup"]
+        .into_iter()
+        .find_map(|l| app.get_webview_window(l))
+        .and_then(|w| w.theme().ok());
     theme_for(system)
 }
 
