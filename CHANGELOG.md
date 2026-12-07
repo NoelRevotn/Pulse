@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The bar asks WebView2 every minute to give back memory it no longer uses (never while the card is open): about 25–40 MB instead of ~90 in Task Manager, with the same look and animations.
 - The snap point's placeholder is made when the pill is pressed and closed after the drop, instead of being kept hidden all session: about 15 MB less memory at rest.
 
 ### Fixed
