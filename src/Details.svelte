@@ -125,10 +125,14 @@
   /** The bar sorts by this first (state::active_sessions); the user's order
    *  only decides inside a group, so a row never moves out of its own. */
   const group = (s: Session) =>
-    s.inactive ? 4 : s.status === 'waiting' ? 0 : WORKING.includes(s.status) ? 1 : s.status === 'done' ? 2 : 3
+    (s.inactive ? 4 : 0) +
+    (s.status === 'waiting' ? 0 : WORKING.includes(s.status) ? 1 : s.status === 'done' ? 2 : 3)
   /** The places (between rows) a session can move to: inside its group. */
   function places(id: string): [number, number] {
-    const g = group(sessions.find((s) => s.session_id === id)!)
+    const me = sessions.find((s) => s.session_id === id)
+    // Gone mid-drag (ended or removed): nowhere to go.
+    if (!me) return [-1, -1]
+    const g = group(me)
     const first = sessions.findIndex((s) => group(s) === g)
     return [first, sessions.findLastIndex((s) => group(s) === g) + 1]
   }
@@ -165,6 +169,7 @@
     if (!press || (!dragged && Math.abs(e.clientY - press.y) < 4)) return
     dragged = press.id
     const [lo, hi] = places(dragged)
+    if (lo < 0) return void (target = null)
     const at = [...list.querySelectorAll('.si')].filter((r) => {
       const b = r.getBoundingClientRect()
       return b.top + b.height / 2 < e.clientY
