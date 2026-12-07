@@ -4,7 +4,7 @@
 //! shared browser and GPU processes shrink too, but only while every WebView
 //! of the bar is Low: the snap placeholder exists only during a drag, and
 //! Details (when open) keeps them as they are.
-//! Measured: ~92 MB → 23–42 MB, with the same CPU and the same animations.
+//! Measured on Windows: ~92 MB → 25–40 MB, with the same CPU and animations.
 
 use tauri::WebviewWindow;
 
@@ -18,6 +18,8 @@ pub fn start(window: &WebviewWindow) {
     #[cfg(windows)]
     {
         let window = window.clone();
+        // Never stopped: it ends with the process; once the window is gone
+        // `with_webview` fails and is ignored.
         std::thread::spawn(move || {
             loop {
                 if !super::CARD_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
