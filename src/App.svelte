@@ -81,6 +81,8 @@
   /** A session the user just cut short: its pill glows red a moment (no message or sound). */
   const CUT_MS = 3000
   let cutId: string | null = $state(null)
+  /** Its glow: off first, so it fades before the pill goes back to the top session. */
+  let cutGlow = $state(false)
   let cutTimer: ReturnType<typeof setTimeout> | undefined
 
   /** Takes a new session list and raises the most important alert in it. */
@@ -114,7 +116,16 @@
       if (s.status === 'done' && WORKING.includes(before.status) && s.status_detail === INTERRUPTED) {
         clearTimeout(cutTimer)
         cutId = s.session_id
-        cutTimer = setTimeout(() => (cutId = null), CUT_MS)
+        cutGlow = true
+        cutTimer = setTimeout(() => {
+          cutGlow = false
+          // After the glow's fade (::before's 0.3 s); the figures unfold back, as after an alert.
+          cutTimer = setTimeout(() => {
+            cutId = null
+            returning = !matchMedia('(prefers-reduced-motion: reduce)').matches
+            cutTimer = setTimeout(() => (returning = false), 500)
+          }, 300)
+        }, CUT_MS)
       }
       if (s.status === 'done' && WORKING.includes(before.status) && s.status_detail !== INTERRUPTED)
         raise({
@@ -474,6 +485,7 @@
     class:open
     class:alerting={alert != null && !ending}
     class:interrupted={!alert && top != null && top.session_id === cutId}
+    class:glowing={cutGlow}
     class:ending
     class:returning
     bind:offsetWidth={pillWidth}
@@ -811,7 +823,7 @@
   /* Alert: the border lights in its color, the message unfolds, and (with
      motion) the pill beats twice. */
   .pill.alerting::before,
-  .pill.interrupted::before {
+  .pill.interrupted.glowing::before {
     border-color: var(--c);
     box-shadow:
       inset 0 1px 0 var(--edge-color),
