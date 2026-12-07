@@ -21,16 +21,15 @@ pub fn run(restarted: bool) {
     let Some(dir) = state::pulse_dir() else {
         return;
     };
-    let tries = if restarted { 50 } else { 1 };
-    let Some(_lock) = (0..tries).find_map(|i| {
-        if i > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        app::launch::lock(&dir)
-    }) else {
+    let Some(_lock) = app::launch::lock_waiting(&dir, if restarted { 50 } else { 1 }) else {
         return;
     };
     app::launch::write_pid(&dir);
+    let ctx = context();
+    #[cfg(windows)]
+    if restarted {
+        app::launch::wait_webview_gone(&ctx.config().identifier);
+    }
     low_end();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -53,22 +52,21 @@ pub fn run(restarted: bool) {
             app::restart
         ])
         .setup(app::setup)
-        .run(context())
+        .run(ctx)
         .expect("error while running the Pulse app");
 }
 
 /// Low-end mode: WebView2 without the GPU (~17 MB less). Read once, before
-/// any window: every WebView of the bar shares this environment. Keeps the
-/// arguments wry passes by default, which this variable replaces.
+/// any window: every WebView of the bar shares this environment. WebView2
+/// adds the variable to wry's own arguments; one the user set is kept.
 fn low_end() {
     #[cfg(windows)]
     if settings::current().low_end {
         // SAFETY: at start, before Tauri or any other thread exists.
+        const VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+        let args = std::env::var(VAR).unwrap_or_default() + " --disable-gpu";
         unsafe {
-            std::env::set_var(
-                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu",
-            );
+            std::env::set_var(VAR, args.trim_start());
         }
         app::LOW_END_RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
     }
