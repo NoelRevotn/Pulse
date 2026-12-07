@@ -1,5 +1,5 @@
-//! The Details window, opened from the card: one at a time, and the two
-//! actions that leave Pulse (the transcript and the project folder).
+//! The Details window, opened from the card or its shortcut: one at a time,
+//! and the two actions that leave Pulse (the transcript and the project folder).
 
 use std::path::Path;
 use std::process::Command;

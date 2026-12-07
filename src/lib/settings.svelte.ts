@@ -24,6 +24,8 @@ export type Settings = {
 }
 
 const MAC = navigator.userAgent.includes('Mac')
+/** Opens the settings from any app: SETTINGS_SHORTCUT in src-tauri/src/settings.rs. */
+export const SETTINGS_SHORTCUT = MAC ? 'Cmd+Alt+Shift+P' : 'Ctrl+Alt+Shift+P'
 
 /** Until Rust answers: the same defaults as there. */
 export const settings: Settings = $state({
