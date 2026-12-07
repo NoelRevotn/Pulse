@@ -40,7 +40,8 @@ pub fn run() {
             app::get_settings,
             app::get_theme,
             app::set_settings,
-            app::reset_position
+            app::reset_position,
+            app::snap_ghost
         ])
         .setup(app::setup)
         .run(context())

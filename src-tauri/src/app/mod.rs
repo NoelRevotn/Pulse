@@ -496,6 +496,22 @@ fn apply_theme(app: &AppHandle) {
 
 /// Forgets where the pill was dragged: back to the top center of the main
 /// screen.
+/// The snap points' placeholder, made when the pill is pressed (`on`) so it
+/// is ready when a drag comes near one, and closed after a click. Only a
+/// nicety: without it the pill still snaps. Async: building a window in a
+/// synchronous command deadlocks on Windows.
+#[tauri::command]
+pub async fn snap_ghost(app: AppHandle, on: bool) {
+    if !CAN_SNAP {
+        return;
+    }
+    if on {
+        let _ = ghost::create(&app);
+    } else {
+        ghost::close(&app);
+    }
+}
+
 #[tauri::command]
 pub fn reset_position(app: AppHandle) -> Result<(), String> {
     let dir = state::pulse_dir().ok_or("no home directory")?;
@@ -666,11 +682,6 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let window = app.get_webview_window("main").ok_or("no main window")?;
     let pulse_dir = state::pulse_dir().ok_or("no home directory")?;
     place(&window, &pulse_dir)?;
-    // The snap points' placeholder: hidden until a drag comes near one. Only
-    // a nicety: without it the pill still snaps.
-    if CAN_SNAP {
-        let _ = ghost::create(app.handle());
-    }
     remember_place(&window, pulse_dir.join(PLACE_FILE));
     keep_where_dropped(&window);
     #[cfg(not(windows))]
@@ -797,7 +808,7 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
                 }
             }
             // After landing, so the pill drops into its lit placeholder.
-            ghost::hide(win.app_handle());
+            ghost::close(win.app_handle());
             // After the move: the page fits again (an open card by an edge).
             let _ = win.emit_to("main", "dropped", ());
             if let Ok(bytes) = serde_json::to_vec_pretty(&place) {

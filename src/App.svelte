@@ -301,10 +301,14 @@
     dragging = false
     press = e.button === 0 ? { x: e.screenX, y: e.screenY } : null
     if (press && !open) clearTimeout(hoverTimer)
+    // The snap placeholder's window, ready before a drag nears a snap point.
+    if (press) invoke('snap_ghost', { on: true })
   }
   function up(e: MouseEvent) {
     // A click, not a drag: the pointer is still over the pill, so the card still opens.
     if (press && !open && (e.target as Element).closest('.pill')) hoverIn()
+    // A click, not a drag: no placeholder needed (a drop closes it itself).
+    if (!dragging) invoke('snap_ghost', { on: false })
     press = null
   }
   function move(e: MouseEvent) {

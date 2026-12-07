@@ -4,8 +4,8 @@
 
 use std::sync::Mutex;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 
 const LABEL: &str = "ghost";
@@ -15,8 +15,21 @@ const LABEL: &str = "ghost";
 type Shown = ((i32, i32), (i32, i32), bool);
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 
-/// Builds it hidden; it never takes the mouse or the focus.
+/// Builds it hidden; it never takes the mouse or the focus. Made when the
+/// pill is pressed and closed after the drop (`close`): a WebView kept for
+/// the whole session would hold a process of its own.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
+    if app.get_webview_window(LABEL).is_some() {
+        return Ok(());
+    }
+    // Lit or not before the page listened: told again once it does.
+    let handle = app.clone();
+    app.once("ghost-ready", move |_| {
+        let shown = *SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, near)) = shown {
+            let _ = handle.emit_to(LABEL, "ghost", near);
+        }
+    });
     let window =
         WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html?view=ghost".into()))
             .title("Pulse snap point")
@@ -57,6 +70,14 @@ pub fn show(app: &AppHandle, pos: (i32, i32), size: (i32, i32), near: bool) {
     if before.is_none() {
         let _ = window.show();
         behind_pill(app, &window);
+    }
+}
+
+/// Gone with its WebView, once the pill has landed.
+pub fn close(app: &AppHandle) {
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.destroy();
     }
 }
 
