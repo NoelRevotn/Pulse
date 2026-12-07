@@ -14,8 +14,8 @@
   <a href="https://github.com/NoelRevotn/Pulse/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/NoelRevotn/Pulse/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/NoelRevotn/Pulse/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/NoelRevotn/Pulse?include_prereleases&label=release&color=38c8f0"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-38c8f0"></a>
-  <img alt="Platforms: Windows, macOS (experimental)" src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20(experimental)-5ccb8a">
-  <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-5ccb8a">
+  <a href="#install"><img alt="Platforms: Windows, macOS (experimental)" src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20(experimental)-5ccb8a"></a>
+  <a href="#privacy-and-security"><img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-5ccb8a"></a>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme/hero.gif" alt="The Pulse pill appearing, then going from Ready to Thinking, Running: Bash, a Waiting for you alert and Done." width="480">
+  <img src="assets/readme/hero.webp" alt="The Pulse pill appearing, then going from Ready to Thinking, Running: Bash, a Waiting for you alert and Done." width="480">
 </p>
 
 ## Why Pulse
@@ -55,7 +55,7 @@ It's built for developers who run one or more Claude Code sessions at a time and
       <img src="assets/readme/states.png" alt="Pills for Ready, Thinking, Running: Bash, Waiting for you and Done." width="100%">
     </td>
     <td width="50%" valign="top">
-      <img src="assets/readme/card.gif" alt="Hovering the pill opens a card with context, usage limits, tokens and cost; leaving folds it." width="100%">
+      <img src="assets/readme/card.webp" alt="Hovering the pill opens a card with context, usage limits, tokens and cost; leaving folds it." width="100%">
     </td>
   </tr>
   <tr>
