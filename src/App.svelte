@@ -431,16 +431,17 @@
   {#if open && top}
     {@render card(top)}
   {/if}
-  {#if top && !leaving && !open}
+  {#if !leaving && !open}
     <!-- Under the pill, in the frame's transparent margin: shown on hover
-         without moving the pill or resizing the window. -->
+         without moving the pill or resizing the window. With no active
+         session it closes Pulse now instead of after the countdown. -->
     <button
       class="hide"
       onmousedown={(e) => e.stopPropagation()}
       ondblclick={(e) => e.stopPropagation()}
-      onclick={() => invoke('hide')}
-      title="Hide · {SHORTCUT} shows it again"
-      aria-label="Hide the bar; {SHORTCUT} shows it again"
+      onclick={() => invoke(top ? 'hide' : 'quit')}
+      title={top ? `Hide · ${SHORTCUT} shows it again` : 'Close Pulse · the next session opens it again'}
+      aria-label={top ? `Hide the bar; ${SHORTCUT} shows it again` : 'Close Pulse; the next session opens it again'}
     >
       <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 6.5 5 3.5 8 6.5" /></svg>
     </button>

@@ -269,6 +269,20 @@ pub fn set_order(ids: Vec<String>) -> Result<(), String> {
     state::set_order(&dir, ids).map_err(|e| e.to_string())
 }
 
+/// The button under an empty pill: closes now, as the countdown would.
+/// The next session opens the bar again.
+#[tauri::command]
+pub fn quit(app: AppHandle) {
+    std::thread::spawn(move || close(&app));
+}
+
+/// Plays the exit animation, then exits.
+fn close(app: &AppHandle) {
+    let _ = app.emit("closing", ());
+    std::thread::sleep(LEAVE_ANIMATION);
+    app.exit(0);
+}
+
 /// Hides a session until it shows newer activity.
 #[tauri::command]
 pub fn dismiss_session(agent: String, session_id: String) -> Result<(), String> {
@@ -666,9 +680,7 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
                 set.close_after_ms(),
             );
             if close {
-                let _ = app.emit("closing", ());
-                std::thread::sleep(LEAVE_ANIMATION);
-                app.exit(0);
+                self::close(&app);
                 return;
             }
             let _ = app.emit("sessions", shown);

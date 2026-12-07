@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- With no active session, the button under the pill closes Pulse at once instead of waiting for the close delay. The next Claude session opens it again.
 - Details: drag sessions, or use Alt+↑/↓, to order them by importance. Urgency still comes first: a session waiting on you always leads. Your order decides between sessions with the same status, and the pill's wheel follows it.
 - Details: **Remove** hides a stuck or finished session until it shows new activity. It asks once more before hiding. The order and removals are kept in `~/.pulse/sessions/view`.
 - Settings › Bar › Look › Theme offers Light, next to Dark and System.
