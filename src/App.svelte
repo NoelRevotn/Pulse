@@ -232,6 +232,8 @@
     if (sessions.length < 2) return
     const n = sessions.length
     pinned = sessions[(index + by + n) % n].session_id
+    // From an inactive session the card was dropped: still on the pill, arm it again.
+    if (!open && frame.querySelector('.pill:hover')) hoverIn()
   }
 
   let lastWheel = 0
