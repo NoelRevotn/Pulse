@@ -4,6 +4,7 @@
   import { getVersion } from '@tauri-apps/api/app'
   import { onMount } from 'svelte'
   import { fade } from 'svelte/transition'
+  import { flip } from 'svelte/animate'
   import Settings from './Settings.svelte'
   import { followSettings, settings } from './lib/settings.svelte'
   import {
@@ -121,6 +122,17 @@
     }
   }
 
+  /** The bar sorts by this first (state::active_sessions); the user's order
+   *  only decides inside a group, so a row never moves out of its own. */
+  const group = (s: Session) =>
+    s.inactive ? 4 : s.status === 'waiting' ? 0 : WORKING.includes(s.status) ? 1 : s.status === 'done' ? 2 : 3
+  /** The places (between rows) a session can move to: inside its group. */
+  function places(id: string): [number, number] {
+    const g = group(sessions.find((s) => s.session_id === id)!)
+    const first = sessions.findIndex((s) => group(s) === g)
+    return [first, sessions.findLastIndex((s) => group(s) === g) + 1]
+  }
+
   /** Moves a session to `to`, a place between rows (0 = first), and saves the order. */
   async function place(id: string, to: number) {
     const from = sessions.findIndex((s) => s.session_id === id)
@@ -152,10 +164,12 @@
   function rowMove(e: PointerEvent) {
     if (!press || (!dragged && Math.abs(e.clientY - press.y) < 4)) return
     dragged = press.id
-    target = [...list.querySelectorAll('.si')].filter((r) => {
+    const [lo, hi] = places(dragged)
+    const at = [...list.querySelectorAll('.si')].filter((r) => {
       const b = r.getBoundingClientRect()
       return b.top + b.height / 2 < e.clientY
     }).length
+    target = Math.min(hi, Math.max(lo, at))
   }
   function rowUp() {
     if (dragged && target != null) place(dragged, target)
@@ -170,8 +184,9 @@
     if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
     e.preventDefault()
     const id = sessions[i].session_id
-    if (e.key === 'ArrowUp' && i > 0) place(id, i - 1)
-    if (e.key === 'ArrowDown' && i < sessions.length - 1) place(id, i + 2)
+    const [lo, hi] = places(id)
+    if (e.key === 'ArrowUp' && i > lo) place(id, i - 1)
+    if (e.key === 'ArrowDown' && i < hi - 1) place(id, i + 2)
   }
 
   async function copyId() {
@@ -238,6 +253,7 @@
           class:drop-before={target === i}
           class:drop-after={target === sessions.length && i === sessions.length - 1}
           style:--h={hue(s.session_id)}
+          animate:flip={{ duration: motion ? 180 : 0 }}
           onclick={() => {
             if (justDragged) return void (justDragged = false)
             picked = s.session_id

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Details: dragging a session, or Alt+↑/↓, only offers places among sessions with the same status, so it no longer jumps back after the drop. Rows slide into their new place.
 - The pill now starts 48 px below the top of the screen, clear of browser tabs, instead of 8 px. A place saved by dragging is kept.
 - A pill dropped partly off the screen moves back inside, 8 px from the edge, and grows inward when it widens. By a screen edge, the card lines up with the pill's side instead of running off the screen.
 - The hide button under the pill hides while the pill is dragged.
