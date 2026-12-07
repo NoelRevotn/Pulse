@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The pill no longer vanishes or jumps for a frame when its card opens or closes, most visible in Ready and Done. The bar's window keeps one size, with room for the card above and below the pill, and shows only the pill or the open card: Windows no longer repaints it mid-resize. Clicks pass through the rest.
+- A pill dropped off the screen glides back in with a small bounce instead of jumping, and clicks into a snap point. Windows no longer pulls a pill dragged above the top back on its own.
+- A pill dropped with its card open in the other half of the screen: the card folds, the pill lands, and the card opens the other way if the pointer is still on the pill.
+- A pill dropped with its card open off any edge comes back with its card, whole on the screen, in one bounce, the same at the sides as at the top and bottom.
 - Details: dragging a session, or Alt+↑/↓, only offers places among sessions with the same status, so it no longer jumps back after the drop. Rows slide into their new place.
 - The pill now starts 48 px below the top of the screen, clear of browser tabs, instead of 8 px. A place saved by dragging is kept.
 - A pill dropped partly off the screen moves back inside, 8 px from the edge, and grows inward when it widens. By a screen edge, the card lines up with the pill's side instead of running off the screen.
