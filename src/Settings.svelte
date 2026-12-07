@@ -129,7 +129,7 @@
       <Seg
         label="Theme"
         value={settings.theme}
-        options={[['dark', 'Dark'], ['system', 'System']]}
+        options={[['dark', 'Dark'], ['light', 'Light'], ['system', 'System']]}
         onpick={(v) => set({ theme: v })}
       />
     </div>

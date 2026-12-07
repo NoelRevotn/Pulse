@@ -310,16 +310,17 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, Stri
     Ok(saved)
 }
 
-/// The native side of the windows (title bar, scrollbars): dark, or the
+/// The native side of the windows (title bar, scrollbars): dark, light, or the
 /// system's.
 pub fn window_theme() -> Option<tauri::Theme> {
     match settings::current().theme {
         ThemeMode::Dark => Some(tauri::Theme::Dark),
+        ThemeMode::Light => Some(tauri::Theme::Light),
         ThemeMode::System => None,
     }
 }
 
-/// The colors on screen now: dark, or with System the system's mode.
+/// The colors on screen now: dark, light, or with System the system's mode.
 fn theme_now(app: &AppHandle) -> Theme {
     // The bar, or the setup window when it runs alone.
     let system = ["main", "setup"]
@@ -333,6 +334,7 @@ fn theme_now(app: &AppHandle) -> Theme {
 fn theme_for(system: Option<tauri::Theme>) -> Theme {
     let dark = match settings::current().theme {
         ThemeMode::Dark => true,
+        ThemeMode::Light => false,
         ThemeMode::System => system != Some(tauri::Theme::Light),
     };
     theme::load(dark)

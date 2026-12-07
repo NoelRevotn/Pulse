@@ -49,12 +49,13 @@ pub enum Font {
     System,
 }
 
-/// Dark always, or follow the system's light or dark mode.
+/// Dark or light always, or follow the system's light or dark mode.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
     #[default]
     Dark,
+    Light,
     System,
 }
 
@@ -277,7 +278,7 @@ mod tests {
     #[test]
     fn they_round_trip() {
         let s = Settings {
-            theme: ThemeMode::System,
+            theme: ThemeMode::Light,
             font: Font::Plex,
             cost: CostMode::Hidden,
             card_layout: CardLayout::TilesFirst,
