@@ -74,14 +74,20 @@
     groups = groupEls().map((g) => g.dataset.g!)
     inView = 0
   })
+  // A click lights its group even when the pane cannot scroll that far.
+  let held = 0
   function spy() {
-    if (!pane) return
+    if (!pane || Date.now() < held) return
     const top = pane.getBoundingClientRect().top
     const atEnd = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2
     const els = groupEls()
     inView = atEnd ? els.length - 1 : Math.max(0, els.findLastIndex((g) => g.getBoundingClientRect().top - top <= pane!.clientHeight / 3))
   }
-  const jump = (i: number) => groupEls()[i]?.scrollIntoView({ block: 'start', behavior: motion ? 'smooth' : 'auto' })
+  function jump(i: number) {
+    inView = i
+    held = Date.now() + 800
+    groupEls()[i]?.scrollIntoView({ block: 'start', behavior: motion ? 'smooth' : 'auto' })
+  }
 
   async function reveal(what: 'transcript' | 'folder') {
     if (!selected) return
@@ -194,12 +200,14 @@
         {/each}
       </div>
       {#if groups.length > 1}
-        <div class="toc" aria-label="In {SECTIONS[sectionIndex][1]}">
+        <nav class="toc" aria-label="In {SECTIONS[sectionIndex][1]}">
           <span class="K">In {SECTIONS[sectionIndex][1]}</span>
           {#each groups as g, i (g)}
-            <button class:on={i === inView} onclick={() => jump(i)}>{g}</button>
+            <button class:on={i === inView} aria-current={i === inView ? 'location' : undefined} onclick={() => jump(i)}
+              >{g}</button
+            >
           {/each}
-        </div>
+        </nav>
       {/if}
       <div class="brand">
         <span class="logo">
@@ -561,7 +569,7 @@
     padding: 3px 0;
     border: 0;
     background: none;
-    color: var(--dim);
+    color: var(--muted);
     font-size: 12px;
     text-align: left;
     cursor: pointer;
