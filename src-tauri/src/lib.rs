@@ -5,10 +5,12 @@
 //! - `agents` — one module per coding agent (Claude Code first)
 //! - `app`    — the bar window, its lifecycle and fullscreen handling
 //! - `cli`    — `pulse setup` / `pulse uninstall`
+//! - `settings` — the user's settings, `~/.pulse/settings.json`
 
 pub mod agents;
 pub mod app;
 pub mod cli;
+pub mod settings;
 pub mod state;
 
 /// Starts the desktop app (the bar).
@@ -24,7 +26,11 @@ pub fn run() {
             app::visibility::hide,
             app::card_up,
             app::details::open_details,
-            app::details::reveal
+            app::details::reveal,
+            app::details::open_repo,
+            app::get_settings,
+            app::set_settings,
+            app::reset_position
         ])
         .setup(app::setup)
         .run(tauri::generate_context!())

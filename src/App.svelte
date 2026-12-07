@@ -3,9 +3,9 @@
   import { listen } from '@tauri-apps/api/event'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { onMount } from 'svelte'
+  import { ZOOM, followSettings, settings, shortcutLabel } from './lib/settings.svelte'
+  import { chime, type AlertKind } from './lib/sound'
   import {
-    CTX_HIGH,
-    CTX_WARN,
     LABELS,
     WORKING,
     count,
@@ -22,12 +22,9 @@
   const WHEEL_EVERY_MS = 200
 
   /** The global show/hide shortcut, registered in src-tauri/src/app/visibility.rs. */
-  const SHORTCUT = navigator.userAgent.includes('Mac') ? '⌥⌘P' : 'Ctrl+Alt+P'
-  // The hover card (chosen in hover-card-c2.html and hover-card-deploy.html).
-  // Defaults: sections (H1) and morph; Settings (#16) will offer
-  // 'bars' (C2), 'tiles-first' (H4) and 'cascade'.
-  const CARD_LAYOUT: 'sections' | 'bars' | 'tiles-first' = 'sections'
-  const CARD_UNFOLD: 'morph' | 'cascade' = 'morph'
+  const SHORTCUT = $derived(shortcutLabel(settings.shortcut))
+  // The hover card's layout and unfold come from settings (chosen in
+  // hover-card-c2.html and hover-card-deploy.html).
   /** Hover this long before the card opens, so passing over the pill does not open it. */
   const OPEN_AFTER_MS = 350
   const CLOSE_AFTER_MS = 300
@@ -35,41 +32,38 @@
   const FOLD_MS = 320
   const CARD_MIN_WIDTH = 400
   // Alerts (chosen in alerts-options.html and alert-sounds.html): the pill
-  // beats and says why. Settings (#16) will offer 'soft', 'low' and 'off'.
-  type Sound = 'chord' | 'soft' | 'low' | 'off'
-  const ALERT_SOUND = 'chord' as Sound
+  // beats and says why; which ones and their sound come from settings.
   const ALERT_MS = 2800
-  /** Context or a usage limit crossing this % raises an alert. */
-  const ALERT_AT = CTX_HIGH
 
   let sessions: Session[] = $state([])
 
-  type AlertKind = 'waiting' | 'done' | 'over'
   type Alert = { id: number; kind: AlertKind; label: string; msg: string }
   let alert: Alert | null = $state(null)
   let alertTimer: ReturnType<typeof setTimeout> | undefined
   /** What each session looked like at the last update, to see what changed. */
   const seen = new Map<string, { status: Status }>()
   const RANK: Record<AlertKind, number> = { waiting: 0, over: 1, done: 2 }
-  /** Threshold alerts, armed while below 85 %; re-armed only under 80 %, so a
-   *  value wobbling around the line alerts once. Limits are account-wide. */
+  /** Threshold alerts, armed while below the red line; re-armed only 5 points
+   *  under it, so a value wobbling around the line alerts once. Limits are
+   *  account-wide. */
   const armed = new Map<string, boolean>()
-  const REARM_BELOW = ALERT_AT - 5
 
   /** Takes a new session list and raises the most important alert in it. */
   function update(list: Session[]) {
     let next: Omit<Alert, 'id'> | null = null
     const raise = (a: Omit<Alert, 'id'>) => {
+      // Turned off in settings: still tracked, never shown.
+      if (!settings.alerts[a.kind]) return
       if (!next || RANK[a.kind] < RANK[next.kind]) next = a
     }
-    const check = (key: string, name: string, pct: number | null | undefined, msg: string) => {
+    const check = (key: string, name: string, pct: number | null | undefined, msg: string, at: number) => {
       if (pct == null) return
       // First seen already high: no alert (it did not just cross).
-      if (!armed.has(key)) armed.set(key, pct < ALERT_AT)
-      else if (armed.get(key) && pct >= ALERT_AT) {
+      if (!armed.has(key)) armed.set(key, pct < at)
+      else if (armed.get(key) && pct >= at) {
         armed.set(key, false)
         raise({ kind: 'over', label: `${name} ${Math.round(pct)}%`, msg })
-      } else if (pct < REARM_BELOW) armed.set(key, true)
+      } else if (pct < at - 5) armed.set(key, true)
     }
     for (const s of list) {
       const before = seen.get(s.session_id)
@@ -80,7 +74,7 @@
       if (s.status === 'waiting' && before?.status !== 'waiting')
         raise({ kind: 'waiting', label: LABELS.waiting, msg: where ? `in ${where}` : 'Claude needs you' })
       if (!before) continue
-      check(`ctx:${s.session_id}`, 'Context', s.ctx_pct, 'compacts soon')
+      check(`ctx:${s.session_id}`, 'Context', s.ctx_pct, 'compacts soon', settings.ctx_high)
       if (s.status === 'done' && WORKING.includes(before.status))
         raise({
           kind: 'done',
@@ -96,8 +90,8 @@
       const pcts = list.flatMap((s) => (s.inactive ? [] : (current(pick(s))?.pct ?? [])))
       return pcts.length ? Math.max(...pcts) : null
     }
-    check('5h', '5h limit', highest((s) => s.limits?.five_h), 'is almost used')
-    check('7d', '7d limit', highest((s) => s.limits?.seven_d), 'is almost used')
+    check('5h', '5h limit', highest((s) => s.limits?.five_h), 'is almost used', settings.limit_high)
+    check('7d', '7d limit', highest((s) => s.limits?.seven_d), 'is almost used', settings.limit_high)
     for (const id of seen.keys())
       if (!list.some((s) => s.session_id === id)) {
         seen.delete(id)
@@ -108,50 +102,10 @@
       clearTimeout(alertTimer)
       alert = { ...(next as Omit<Alert, 'id'>), id: (alert?.id ?? 0) + 1 }
       alertTimer = setTimeout(() => (alert = null), ALERT_MS)
-      if (!leaving) chime(alert.kind)
+      if (!leaving) chime(settings.sound, alert.kind)
     }
   }
 
-  // Short tones made on the spot, no audio files. Each event has its own
-  // shape: a wait rises, done falls and resolves, a threshold repeats.
-  let audio: AudioContext | undefined
-  type Note = [hz: number, at: number, dur: number, gain: number]
-  const SOUNDS: Record<Exclude<Sound, 'off'>, Record<AlertKind, Note[]>> = {
-    chord: {
-      waiting: [[523, 0, 0.7, 0.06], [659, 0.07, 0.7, 0.06], [784, 0.14, 0.75, 0.06]],
-      done: [[784, 0, 0.7, 0.06], [659, 0.07, 0.7, 0.06], [523, 0.14, 0.8, 0.065]],
-      over: [[440, 0, 0.5, 0.07], [466, 0, 0.5, 0.05], [440, 0.2, 0.5, 0.07], [466, 0.2, 0.5, 0.05]],
-    },
-    soft: {
-      waiting: [[660, 0, 0.26, 0.12], [880, 0.13, 0.26, 0.12]],
-      done: [[784, 0, 0.26, 0.12], [523, 0.14, 0.26, 0.12]],
-      over: [[440, 0, 0.26, 0.12], [440, 0.18, 0.26, 0.12]],
-    },
-    low: {
-      waiting: [[440, 0, 0.26, 0.12], [587, 0.14, 0.26, 0.12]],
-      done: [[523, 0, 0.26, 0.12], [349, 0.15, 0.26, 0.12]],
-      over: [[294, 0, 0.26, 0.12], [294, 0.2, 0.26, 0.12]],
-    },
-  }
-  function chime(kind: AlertKind) {
-    if (ALERT_SOUND === 'off') return
-    audio ??= new AudioContext()
-    // Suspended (after sleep or a device change): notes would play silently.
-    if (audio.state === 'suspended') audio.resume()
-    const t0 = audio.currentTime + 0.03
-    for (const [hz, at, dur, gain] of SOUNDS[ALERT_SOUND][kind]) {
-      const o = audio.createOscillator()
-      const g = audio.createGain()
-      const t = t0 + at
-      o.frequency.value = hz
-      g.gain.setValueAtTime(0, t)
-      g.gain.linearRampToValueAtTime(gain, t + 0.012)
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
-      o.connect(g).connect(audio.destination)
-      o.start(t)
-      o.stop(t + dur + 0.05)
-    }
-  }
   /** The app is about to quit: play the exit animation. */
   let leaving = $state(false)
   /** First data is in and painted: play the entrance (started earlier, it ran unseen). */
@@ -307,6 +261,7 @@
   }
 
   onMount(() => {
+    const unfollow = followSettings()
     // Listen first: a snapshot fetched before that could overwrite a newer event.
     const unlisten = listen<Session[]>('sessions', (e) => update(e.payload))
     unlisten
@@ -356,6 +311,7 @@
       unlistenShow.then((f) => f())
       unlistenDrop.then((f) => f())
       clearInterval(tick)
+      unfollow()
       fit.disconnect()
     }
   })
@@ -376,6 +332,7 @@
   class:up={cardUp}
   class:dragging
   style:--shift="{shift}px"
+  style:--z={ZOOM[settings.text_size]}
   style:min-width={open ? `${cardWidth}px` : null}
   style:min-height={open ? `${cardHeight}px` : null}
 >
@@ -430,15 +387,19 @@
         <span class="div" aria-hidden="true"></span>
         <span
           class="meter"
-          class:warn={top.ctx_pct >= CTX_WARN}
-          class:high={top.ctx_pct >= CTX_HIGH}
+          class:warn={top.ctx_pct >= settings.ctx_warn}
+          class:high={top.ctx_pct >= settings.ctx_high}
           aria-hidden="true"><i style="width: {Math.max(0, Math.min(100, top.ctx_pct))}%"></i></span
         >
         <span class="muted mono">{Math.round(top.ctx_pct)}% ctx</span>
       {/if}
-      {#if five != null}
+      {#if settings.cost === 'limit_pct' && five != null}
         <span class="div" aria-hidden="true"></span>
         <span class="muted mono">5h {Math.round(five)}%</span>
+      {:else if settings.cost !== 'hidden' && usd(top)}
+        <!-- Limits % with no limits (an API key) falls back to dollars. -->
+        <span class="div" aria-hidden="true"></span>
+        <span class="muted mono">{usd(top)}{top.limits ? ' API' : ''}</span>
       {/if}
       {/if}
       {#if sessions.length > 1}
@@ -479,8 +440,9 @@
   {/if}
 </div>
 
-{#snippet bar(pct: number)}
-  <span class="bar" class:warn={pct >= CTX_WARN} class:high={pct >= CTX_HIGH} aria-hidden="true"
+{#snippet bar(pct: number, limit = false)}
+  {@const [warn, high] = limit ? [settings.limit_warn, settings.limit_high] : [settings.ctx_warn, settings.ctx_high]}
+  <span class="bar" class:warn={pct >= warn} class:high={pct >= high} aria-hidden="true"
     ><i style="width: {Math.max(0, Math.min(100, pct))}%"></i></span
   >
 {/snippet}
@@ -501,7 +463,7 @@
   {#each [['5h', current(s.limits?.five_h)], ['7d', current(s.limits?.seven_d)]] as const as [name, l] (name)}
     {#if l}
       <div class="line">
-        <span class="lab k">{name}</span>{@render bar(l.pct)}<span class="val mono">{Math.round(l.pct)}%</span>
+        <span class="lab k">{name}</span>{@render bar(l.pct, true)}<span class="val mono">{Math.round(l.pct)}%</span>
         <span class="sub dim">{resets(l) ?? ''}</span>
       </div>
     {/if}
@@ -518,7 +480,7 @@
           <span class="k">{name}{#if detail}<span class="dim"> · {detail}</span>{/if}</span>
           <span class="mono">{Math.round(pct)}%</span>
         </div>
-        {@render bar(pct)}
+        {@render bar(pct, name !== 'Context')}
       </div>
     {/if}
   {/each}
@@ -550,7 +512,7 @@
   {@const hasLimits = !!(current(s.limits?.five_h) || current(s.limits?.seven_d))}
   <!-- svelte-ignore a11y_no_static_element_interactions: only keeps the pill's mouse shortcuts off the card -->
   <div
-    class="card {CARD_UNFOLD}"
+    class="card {settings.card_unfold}"
     class:unfolded
     ondblclick={(e) => e.stopPropagation()}
     onwheel={(e) => e.stopPropagation()}
@@ -562,18 +524,18 @@
   >
     <div class="surf"></div>
     <div class="body" bind:offsetHeight={bodyHeight}>
-      {#if CARD_LAYOUT === 'bars'}
+      {#if settings.card_layout === 'bars'}
         <div class="blk" style:--i="0">{@render bars(s)}</div>
         <div class="blk" style:--i="1">{@render tiles(s)}</div>
       {:else}
-        {#if CARD_LAYOUT === 'tiles-first'}
+        {#if settings.card_layout === 'tiles_first'}
           <div class="blk" style:--i="0">{@render tiles(s)}</div>
         {/if}
         <div class="sec" style:--i="1"><span class="K">CONTEXT</span>{@render context(s)}</div>
         {#if hasLimits}
           <div class="sec" style:--i="2"><span class="K">USAGE LIMITS</span>{@render limits(s)}</div>
         {/if}
-        {#if CARD_LAYOUT === 'sections'}
+        {#if settings.card_layout === 'sections'}
           <div class="sec" style:--i="3"><span class="K">THIS SESSION</span>{@render tiles(s)}</div>
         {/if}
       {/if}
@@ -592,6 +554,20 @@
           aria-label="Hide the bar; {SHORTCUT} shows it again"
         >
           <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 6.5 5 3.5 8 6.5" /></svg>
+        </button>
+        <button
+          class="btn icon gear"
+          onmousedown={(e) => e.stopPropagation()}
+          ondblclick={(e) => e.stopPropagation()}
+          onclick={() => invoke('open_details', { sessionId: s.session_id, settings: true })}
+          title="Settings"
+          aria-label="Settings"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true"
+            ><circle cx="8" cy="8" r="2.2" /><path
+              d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"
+            /></svg
+          >
         </button>
         <button
           class="btn"
@@ -665,7 +641,7 @@
     padding: 0 14px 0 4px;
     box-sizing: border-box;
     color: var(--text);
-    font: 500 12.5px/1 Inter, sans-serif;
+    font: 500 calc(12.5px * var(--z, 1))/1 Inter, sans-serif;
     white-space: nowrap;
   }
   /* The surface is its own layer, so the entrance can stretch it from a
@@ -753,7 +729,7 @@
   .lbl {
     color: var(--c);
     font-weight: 600;
-    font-size: 13px;
+    font-size: calc(13px * var(--z, 1));
   }
   .pill.ready,
   .pill.idle {
@@ -766,7 +742,7 @@
 
   .mono {
     font-family: 'JetBrains Mono', monospace;
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--z, 1));
     font-variant-numeric: tabular-nums;
   }
   .muted {
@@ -813,7 +789,7 @@
     height: var(--ch);
     transform: translateX(-50%);
     color: var(--text);
-    font: 500 12.5px/1.3 Inter, sans-serif;
+    font: 500 calc(12.5px * var(--z, 1))/1.3 Inter, sans-serif;
     text-align: left;
   }
   .card .surf {
@@ -914,12 +890,12 @@
     display: block;
     margin-bottom: 6px;
     color: var(--dim);
-    font: 600 10px Inter, sans-serif;
+    font: 600 calc(10px * var(--z, 1)) Inter, sans-serif;
     letter-spacing: 0.08em;
   }
   .k {
     color: var(--muted);
-    font-size: 11px;
+    font-size: calc(11px * var(--z, 1));
   }
   .dim {
     color: var(--dim);
@@ -1005,7 +981,7 @@
   .tile .s {
     min-height: 1.3em;
     color: var(--dim);
-    font-size: 10.5px;
+    font-size: calc(10.5px * var(--z, 1));
   }
   .foot {
     display: flex;
@@ -1038,7 +1014,7 @@
     border-radius: 8px;
     background: var(--border);
     color: var(--text);
-    font: 600 12px Inter, sans-serif;
+    font: 600 calc(12px * var(--z, 1)) Inter, sans-serif;
     cursor: pointer;
   }
   .btn:disabled {
@@ -1067,6 +1043,14 @@
     stroke-width: 1.9;
     stroke-linecap: round;
     stroke-linejoin: round;
+  }
+  .btn.icon.gear svg {
+    width: 12px;
+    height: 12px;
+    stroke-width: 1.6;
+  }
+  .btn.icon.gear circle {
+    fill: none;
   }
 
   /* Drops out from behind the pill's bottom center on hover, into its own

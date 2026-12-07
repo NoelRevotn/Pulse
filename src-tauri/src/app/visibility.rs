@@ -118,26 +118,59 @@ pub fn on_new_waiting(app: &AppHandle) {
     update(app, |s| s.user = after_new_waiting(s.user));
 }
 
+/// The show/hide shortcut, from settings. Only one is registered, so any
+/// press of a registered shortcut toggles.
 fn shortcut(app: &AppHandle) {
-    use tauri_plugin_global_shortcut::{
-        Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
-    };
-    #[cfg(target_os = "macos")]
-    let mods = Modifiers::SUPER | Modifiers::ALT;
-    #[cfg(not(target_os = "macos"))]
-    let mods = Modifiers::CONTROL | Modifiers::ALT;
-    let toggle = Shortcut::new(Some(mods), Code::KeyP);
+    use tauri_plugin_global_shortcut::ShortcutState;
     let plugin = tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(move |app, shortcut, event| {
-            if *shortcut == toggle && event.state() == ShortcutState::Pressed {
+        .with_handler(move |app, _, event| {
+            if event.state() == ShortcutState::Pressed {
                 update(app, |s| s.user = toggled(s.user, s.fullscreen));
             }
         })
         .build();
-    // Taken by another app: the bar works without it (configurable in #16).
-    if app.plugin(plugin).is_ok() {
-        let _ = app.global_shortcut().register(toggle);
+    if app.plugin(plugin).is_err() {
+        return;
     }
+    // Taken by another app, or unreadable: the default; failing that, none.
+    // The bar works without it.
+    let wanted = crate::settings::current().shortcut;
+    if set_shortcut(app, &wanted).is_err() {
+        let _ = set_shortcut(app, &crate::settings::default_shortcut());
+    }
+}
+
+/// The registered shortcut, if any.
+static SHORTCUT: std::sync::Mutex<Option<tauri_plugin_global_shortcut::Shortcut>> =
+    std::sync::Mutex::new(None);
+
+/// Replaces the shortcut. On failure (unreadable, no modifier, or taken)
+/// the old one stays.
+pub fn set_shortcut(app: &AppHandle, text: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut};
+    let new: Shortcut = text
+        .parse()
+        .map_err(|_| format!("Not a shortcut: {text}"))?;
+    // A plain key would be taken from every app.
+    if new.mods.difference(Modifiers::SHIFT).is_empty() {
+        return Err("Add Ctrl, Alt or Cmd".into());
+    }
+    let gs = app.global_shortcut();
+    let mut current = SHORTCUT.lock().unwrap_or_else(|e| e.into_inner());
+    if *current == Some(new) {
+        return Ok(());
+    }
+    if let Some(old) = *current {
+        let _ = gs.unregister(old);
+    }
+    if gs.register(new).is_err() {
+        if let Some(old) = *current {
+            let _ = gs.register(old);
+        }
+        return Err(format!("{text} is taken by another app"));
+    }
+    *current = Some(new);
+    Ok(())
 }
 
 #[cfg(windows)]

@@ -8,6 +8,7 @@ mod ghost;
 pub mod launch;
 pub mod visibility;
 
+use crate::settings::{self, Settings};
 use crate::state::{self, Shown};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -38,8 +39,6 @@ const FRAME_BOTTOM: f64 = 34.0;
 const PILL_HEIGHT: f64 = 32.0;
 /// Writes wait for the drag to settle.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
-/// With no active session, the bar closes after this long.
-const CLOSE_AFTER_MS: u64 = 10_000;
 /// Time for the pill's exit animation (0.6 s in App.svelte) before quitting.
 const LEAVE_ANIMATION: Duration = Duration::from_millis(650);
 /// Moves before this time (Unix ms) are Pulse's own, not a drag: not saved,
@@ -255,8 +254,43 @@ fn lower_half(y: i32, top: i32, h: i32) -> bool {
 #[tauri::command]
 pub fn sessions() -> Vec<Shown> {
     state::sessions_dir()
-        .map(|d| state::active_sessions(&d, state::now_ms()))
+        .map(|d| {
+            state::active_sessions(&d, state::now_ms(), settings::current().inactive_after_ms())
+        })
         .unwrap_or_default()
+}
+
+/// The settings now.
+#[tauri::command]
+pub fn get_settings() -> Settings {
+    settings::current()
+}
+
+/// Saves changed settings and sends them to the bar and Details. A new
+/// shortcut is registered first: one already taken is refused, unsaved.
+#[tauri::command]
+pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
+    let settings = settings.checked();
+    if settings.shortcut != settings::current().shortcut {
+        visibility::set_shortcut(&app, &settings.shortcut)?;
+    }
+    let saved = settings::save(settings).map_err(|e| e.to_string())?;
+    let _ = app.emit("settings", &saved);
+    Ok(saved)
+}
+
+/// Forgets where the pill was dragged: back to the top center of the main
+/// screen.
+#[tauri::command]
+pub fn reset_position(app: AppHandle) -> Result<(), String> {
+    let dir = state::pulse_dir().ok_or("no home directory")?;
+    match std::fs::remove_file(dir.join(PLACE_FILE)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let window = app.get_webview_window("main").ok_or("no bar")?;
+    place(&window, &dir).map_err(|e| e.to_string())
 }
 
 /// Resizes the window to the pill (logical px), keeping the pill where it
@@ -494,12 +528,17 @@ fn mouse_held() -> bool {
 
 /// When the bar should close: `idle_since` is when the last active session
 /// went away. Returns the new `idle_since` and whether to exit now.
-fn countdown(any_active: bool, idle_since: Option<u64>, now_ms: u64) -> (Option<u64>, bool) {
+fn countdown(
+    any_active: bool,
+    idle_since: Option<u64>,
+    now_ms: u64,
+    close_after_ms: u64,
+) -> (Option<u64>, bool) {
     if any_active {
         return (None, false);
     }
     let since = idle_since.unwrap_or(now_ms);
-    (Some(since), now_ms.saturating_sub(since) >= CLOSE_AFTER_MS)
+    (Some(since), now_ms.saturating_sub(since) >= close_after_ms)
 }
 
 /// Sends the open sessions to the UI whenever a session file changes, and on
@@ -517,7 +556,8 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
         let mut waiting = std::collections::HashSet::new();
         loop {
             let now = state::now_ms();
-            let shown = state::active_sessions(&dir, now);
+            let set = settings::current();
+            let shown = state::active_sessions(&dir, now, set.inactive_after_ms());
             // A session that starts waiting on the user brings a hidden pill back.
             let now_waiting: std::collections::HashSet<String> = shown
                 .iter()
@@ -531,8 +571,12 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
             let close;
             // An open Details window keeps the app up: the user is reading it.
             let in_use = app.get_webview_window("details").is_some();
-            (idle_since, close) =
-                countdown(in_use || shown.iter().any(|s| !s.inactive), idle_since, now);
+            (idle_since, close) = countdown(
+                in_use || shown.iter().any(|s| !s.inactive),
+                idle_since,
+                now,
+                set.close_after_ms(),
+            );
             if close {
                 let _ = app.emit("closing", ());
                 std::thread::sleep(LEAVE_ANIMATION);
@@ -572,19 +616,18 @@ mod tests {
 
     #[test]
     fn the_bar_closes_after_a_quiet_grace_period() {
-        assert_eq!(countdown(true, None, 100), (None, false));
+        const C: u64 = 10_000;
+        assert_eq!(countdown(true, None, 100, C), (None, false));
         // The last session ends: the countdown starts.
-        assert_eq!(countdown(false, None, 100), (Some(100), false));
+        assert_eq!(countdown(false, None, 100, C), (Some(100), false));
         assert_eq!(
-            countdown(false, Some(100), 100 + CLOSE_AFTER_MS - 1),
+            countdown(false, Some(100), 100 + C - 1, C),
             (Some(100), false)
         );
-        assert_eq!(
-            countdown(false, Some(100), 100 + CLOSE_AFTER_MS),
-            (Some(100), true)
-        );
-        // A new session meanwhile cancels it.
-        assert_eq!(countdown(true, Some(100), 5_000), (None, false));
+        assert_eq!(countdown(false, Some(100), 100 + C, C), (Some(100), true));
+        // A new session meanwhile cancels it; a shorter setting closes sooner.
+        assert_eq!(countdown(true, Some(100), 5_000, C), (None, false));
+        assert_eq!(countdown(false, Some(100), 5_100, 5_000), (Some(100), true));
     }
 
     #[test]
