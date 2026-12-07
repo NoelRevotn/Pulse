@@ -1021,6 +1021,8 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
         let mut watcher = watcher; // lives as long as this thread
         let mut idle_since = None;
         let mut waiting = std::collections::HashSet::new();
+        // What the page last got: a transcript line that changes nothing sends nothing.
+        let mut sent = String::new();
         // The transcripts of working sessions: an interrupt shows only there.
         let mut transcripts = std::collections::HashSet::<PathBuf>::new();
         loop {
@@ -1046,7 +1048,7 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
             for gone in transcripts.difference(&want) {
                 let _ = watcher.unwatch(gone);
             }
-            // A transcript that can't be watched is checked on the next refresh.
+            // Not watchable yet (no file): retried on the next pass, within 30 s.
             transcripts = want
                 .into_iter()
                 .filter(|p| {
@@ -1079,7 +1081,11 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
                 self::close(&app);
                 return;
             }
-            let _ = app.emit("sessions", shown);
+            let json = serde_json::to_string(&shown).unwrap_or_default();
+            if json != sent {
+                let _ = app.emit("sessions", &shown);
+                sent = json;
+            }
             // Every second while counting down, so the exit is on time.
             let wait = Duration::from_secs(if idle_since.is_some() { 1 } else { 30 });
             match rx.recv_timeout(wait) {

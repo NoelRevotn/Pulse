@@ -199,7 +199,7 @@ fn context(
 
 /// A working session whose turn the user cut short (Esc, a rejected
 /// permission) turns Done: Claude sends no hook then, so the bar checks the
-/// transcript when it changes. True if it did.
+/// transcript when it changes. True if it turned Done.
 pub fn catch_interrupt(dir: &Path, s: &Session, now_ms: u64) -> bool {
     if s.agent != AGENT || !s.status.working() {
         return false;
@@ -211,18 +211,21 @@ pub fn catch_interrupt(dir: &Path, s: &Session, now_ms: u64) -> bool {
     else {
         return false;
     };
-    // An interrupt from before this turn's prompt is old news.
-    let this_turn = |s: &Session| s.turn_started_at.is_none_or(|t| at >= t);
+    // An interrupt from before this turn's prompt is old news. A second of
+    // slack: the hook stamps the turn a moment after Claude writes the prompt.
+    let this_turn = |s: &Session| s.turn_started_at.is_none_or(|t| at + 1000 >= t);
     if !this_turn(s) {
         return false;
     }
-    state::update(dir, AGENT, &s.session_id, now_ms, |s| {
+    let mut cut = false;
+    let saved = state::update(dir, AGENT, &s.session_id, now_ms, |s| {
         // Under the lock: a new prompt may have started a turn meanwhile.
-        if this_turn(s) {
+        if this_turn(s) && s.status.working() {
             s.apply(Event::Interrupted, now_ms);
+            cut = true;
         }
-    })
-    .is_ok()
+    });
+    saved.is_ok() && cut
 }
 
 /// Fields both hooks and the statusLine report.
@@ -522,13 +525,19 @@ mod tests {
         // An interrupt from an earlier turn: this one goes on.
         assert!(!catch_interrupt(
             &dir,
-            &session(Status::Thinking, at + 1),
-            at + 5
+            &session(Status::Thinking, at + 1001),
+            at + 1005
         ));
         assert_eq!(
             Session::load(&dir, AGENT, ID).unwrap().status,
             Status::Thinking
         );
+        // Esc right after the prompt, before the hook stamped the turn: counts.
+        assert!(catch_interrupt(
+            &dir,
+            &session(Status::Thinking, at + 300),
+            at + 305
+        ));
         // In this turn, also while waiting on a rejected permission.
         for status in [Status::Running, Status::Waiting] {
             assert!(catch_interrupt(&dir, &session(status, at - 1), at + 5));
