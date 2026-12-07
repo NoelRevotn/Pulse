@@ -13,6 +13,7 @@ export type Settings = {
   card_unfold: 'morph' | 'cascade'
   alerts: { waiting: boolean; done: boolean; over: boolean }
   sound: Sound
+  presence_sound: boolean
   ctx_warn: number
   ctx_high: number
   limit_warn: number
@@ -34,6 +35,7 @@ export const settings: Settings = $state({
   card_unfold: 'morph',
   alerts: { waiting: true, done: true, over: true },
   sound: 'chord',
+  presence_sound: true,
   ctx_warn: 60,
   ctx_high: 85,
   limit_warn: 70,
@@ -60,10 +62,17 @@ function update(s: Settings) {
   document.documentElement.style.setProperty('--font-mono', `${mono}, monospace`)
 }
 
+let markLoaded: () => void
+/** Resolves once Rust's settings are in, not the defaults above. */
+export const loaded = new Promise<void>((r) => (markLoaded = r))
+
 /** Loads them and follows changes; returns the unlisten. */
 export function followSettings() {
   const unlisten = listen<Settings>('settings', (e) => update(e.payload))
-  unlisten.then(() => invoke<Settings>('get_settings')).then(update)
+  unlisten
+    .then(() => invoke<Settings>('get_settings'))
+    .then(update)
+    .then(() => markLoaded())
   return () => unlisten.then((f) => f())
 }
 
