@@ -494,8 +494,6 @@ fn apply_theme(app: &AppHandle) {
     let _ = app.emit("theme", theme_now(app));
 }
 
-/// Forgets where the pill was dragged: back to the top center of the main
-/// screen.
 /// The snap points' placeholder, made when the pill is pressed (`on`) so it
 /// is ready when a drag comes near one, and closed after a click. Only a
 /// nicety: without it the pill still snaps. Async: building a window in a
@@ -512,6 +510,8 @@ pub async fn snap_ghost(app: AppHandle, on: bool) {
     }
 }
 
+/// Forgets where the pill was dragged: back to the top center of the main
+/// screen.
 #[tauri::command]
 pub fn reset_position(app: AppHandle) -> Result<(), String> {
     let dir = state::pulse_dir().ok_or("no home directory")?;

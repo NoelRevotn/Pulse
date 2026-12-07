@@ -308,7 +308,7 @@
     // A click, not a drag: the pointer is still over the pill, so the card still opens.
     if (press && !open && (e.target as Element).closest('.pill')) hoverIn()
     // A click, not a drag: no placeholder needed (a drop closes it itself).
-    if (!dragging) invoke('snap_ghost', { on: false })
+    if (press && !dragging) invoke('snap_ghost', { on: false })
     press = null
   }
   function move(e: MouseEvent) {
