@@ -62,6 +62,15 @@
     const raise = (a: Omit<Alert, 'id'>) => {
       if (!next || RANK[a.kind] < RANK[next.kind]) next = a
     }
+    const check = (key: string, name: string, pct: number | null | undefined, msg: string) => {
+      if (pct == null) return
+      // First seen already high: no alert (it did not just cross).
+      if (!armed.has(key)) armed.set(key, pct < ALERT_AT)
+      else if (armed.get(key) && pct >= ALERT_AT) {
+        armed.set(key, false)
+        raise({ kind: 'over', label: `${name} ${Math.round(pct)}%`, msg })
+      } else if (pct < REARM_BELOW) armed.set(key, true)
+    }
     for (const s of list) {
       const before = seen.get(s.session_id)
       seen.set(s.session_id, { status: s.status })
@@ -71,6 +80,7 @@
       if (s.status === 'waiting' && before?.status !== 'waiting')
         raise({ kind: 'waiting', label: LABELS.waiting, msg: where ? `in ${where}` : 'Claude needs you' })
       if (!before) continue
+      check(`ctx:${s.session_id}`, 'Context', s.ctx_pct, 'compacts soon')
       if (s.status === 'done' && WORKING.includes(before.status))
         raise({
           kind: 'done',
@@ -79,21 +89,15 @@
             .filter(Boolean)
             .join(' · '),
         })
-      const levels: [string, string, number | null | undefined][] = [
-        [`ctx:${s.session_id}`, 'Context', s.ctx_pct],
-        ['5h', '5h limit', current(s.limits?.five_h)?.pct],
-        ['7d', '7d limit', current(s.limits?.seven_d)?.pct],
-      ]
-      for (const [key, name, pct] of levels) {
-        if (pct == null) continue
-        // First seen already high: no alert (it did not just cross).
-        if (!armed.has(key)) armed.set(key, pct < ALERT_AT)
-        else if (armed.get(key) && pct >= ALERT_AT) {
-          armed.set(key, false)
-          raise({ kind: 'over', label: `${name} ${Math.round(pct)}%`, msg: key.startsWith('ctx') ? 'compacts soon' : 'is almost used' })
-        } else if (pct < REARM_BELOW) armed.set(key, true)
-      }
     }
+    // Limits are the account's, but each session reports them when it last
+    // ran: the highest current value is the latest, so stale ones never re-arm.
+    const highest = (pick: (s: Session) => Limit | null | undefined) => {
+      const pcts = list.flatMap((s) => (s.inactive ? [] : (current(pick(s))?.pct ?? [])))
+      return pcts.length ? Math.max(...pcts) : null
+    }
+    check('5h', '5h limit', highest((s) => s.limits?.five_h), 'is almost used')
+    check('7d', '7d limit', highest((s) => s.limits?.seven_d), 'is almost used')
     for (const id of seen.keys())
       if (!list.some((s) => s.session_id === id)) {
         seen.delete(id)
@@ -199,13 +203,19 @@
   let bodyHeight = $state(0)
   const cardWidth = $derived(Math.max(CARD_MIN_WIDTH, pillWidth))
   const cardHeight = $derived(32 + bodyHeight)
+  let hovering = false
+  /** Between the fold's start and the card's close. */
+  let folding = false
   function hoverIn() {
+    hovering = true
+    // Already folding: let it close; resting on the pill opens it again.
+    if (folding) return
     clearTimeout(hoverTimer)
-    // Back while folding: unfold again at once.
-    if (open) {
-      unfolded = true
-      return
-    }
+    // Back within the grace period (a slip): it stays open.
+    if (open) return
+    armOpen()
+  }
+  function armOpen() {
     hoverTimer = setTimeout(() => {
       // Never mid-drag: the window would resize while the OS moves it.
       if (!top || top.inactive || leaving || press) return
@@ -214,20 +224,34 @@
     }, OPEN_AFTER_MS)
   }
   function hoverOut() {
+    hovering = false
+    if (folding) return
     clearTimeout(hoverTimer)
     if (!open) return
     hoverTimer = setTimeout(() => {
       unfolded = false
-      hoverTimer = setTimeout(() => (open = false), FOLD_MS)
+      folding = true
+      hoverTimer = setTimeout(() => {
+        open = false
+        folding = false
+        // Still on the pill itself (the card the pointer was on is gone now).
+        hovering = !!frame.querySelector('.pill:hover')
+        if (hovering) armOpen()
+      }, FOLD_MS)
     }, CLOSE_AFTER_MS)
   }
   // Nothing to show any more, or the bar is going away: no card.
   $effect(() => {
     if (leaving || !top || top.inactive) {
+      hovering = false
       clearTimeout(hoverTimer)
       if (!open) return
       unfolded = false
-      hoverTimer = setTimeout(() => (open = false), FOLD_MS)
+      folding = true
+      hoverTimer = setTimeout(() => {
+        open = false
+        folding = false
+      }, FOLD_MS)
     }
   })
 
@@ -250,6 +274,11 @@
   function down(e: MouseEvent) {
     press = e.button === 0 ? { x: e.screenX, y: e.screenY } : null
     if (press && !open) clearTimeout(hoverTimer)
+  }
+  function up(e: MouseEvent) {
+    // A click, not a drag: the pointer is still over the pill, so the card still opens.
+    if (press && !open && (e.target as Element).closest('.pill')) hoverIn()
+    press = null
   }
   function move(e: MouseEvent) {
     // Released outside the pill: no button held any more, so no drag.
@@ -310,11 +339,10 @@
   bind:this={frame}
   onmousedown={down}
   onmousemove={move}
-  onmouseup={() => (press = null)}
+  onmouseup={up}
   onwheel={wheel}
   ondblclick={() => (pinned = null)}
-  onmouseenter={hoverIn}
-  onmouseleave={hoverOut}
+  class:open
   style:min-width={open ? `${cardWidth}px` : null}
   style:min-height={open ? `${cardHeight}px` : null}
 >
@@ -327,6 +355,8 @@
     class:open
     class:alerting={alert != null}
     bind:offsetWidth={pillWidth}
+    onmouseenter={hoverIn}
+    onmouseleave={hoverOut}
   >
     <!-- The brand rings alone, before the pill stretches out from them. -->
     <svg class="seed" viewBox="0 0 64 64" aria-hidden="true">
@@ -490,6 +520,8 @@
     class:unfolded
     ondblclick={(e) => e.stopPropagation()}
     onwheel={(e) => e.stopPropagation()}
+    onmouseenter={hoverIn}
+    onmouseleave={hoverOut}
     style:--pw="{pillWidth}px"
     style:--cw="{cardWidth}px"
     style:--ch="{cardHeight}px"
@@ -549,17 +581,22 @@
   }
 
   .frame {
-    position: relative;
-    display: inline-block;
-    padding: 4px 12px 16px;
-    /* Centers the pill over a wider card. */
-    text-align: center;
-  }
-
-  .pill {
+    /* Shared by the pill, the card and the hide button, which sits outside both. */
     --border: #283240;
     --text: #e6edf5;
     --muted: #8fa0b3;
+    position: relative;
+    display: inline-block;
+    /* Room below for the hide button, 14 px clear of the pill. */
+    padding: 4px 12px 34px;
+    /* Centers the pill over a wider card. */
+    text-align: center;
+  }
+  .frame.open {
+    padding-bottom: 16px;
+  }
+
+  .pill {
     --c: #8494a6; /* the status color */
     /* The entrance's rings and flash: the status color, or the brand cyan
        where the status is a grey that would barely show. */
@@ -713,9 +750,6 @@
     opacity: 0;
   }
   .card {
-    --border: #283240;
-    --text: #e6edf5;
-    --muted: #8fa0b3;
     --dim: #5d6b7c;
     position: absolute;
     z-index: 0;
@@ -975,12 +1009,14 @@
     stroke-linejoin: round;
   }
 
-  /* Drops out from behind the pill's bottom center on hover. */
+  /* Drops out from behind the pill's bottom center on hover, into its own
+     spot under a gap: hovering it never opens the card (chosen in
+     hide-button-options.html, option E). */
   .hide {
     position: absolute;
     z-index: 0;
     left: 50%;
-    top: 31px;
+    top: 50px;
     box-sizing: border-box;
     width: 18px;
     height: 18px;
@@ -988,16 +1024,19 @@
     display: grid;
     place-items: center;
     padding: 0;
-    border: 1px solid var(--border);
+    /* Lighter than the pill's edge: alone below it, it must stand out on dark apps. */
+    border: 1px solid #34404f;
     border-radius: 50%;
     background: linear-gradient(180deg, #1b222c, #151a21);
     /* Small enough to end inside the window's bottom edge. */
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 1px 2px rgba(0, 0, 0, 0.5);
     color: var(--muted);
     cursor: pointer;
     opacity: 0;
     pointer-events: none;
-    transform: translateY(-10px) scale(0.6);
+    transform: translateY(-24px) scale(0.6);
     transition:
       opacity 0.15s,
       transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1),
@@ -1012,7 +1051,7 @@
   }
   .hide:hover {
     color: var(--text);
-    border-color: #34404f;
+    border-color: #4a5768;
   }
   .hide svg {
     width: 10px;
