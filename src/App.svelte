@@ -234,6 +234,8 @@
       hoverTimer = setTimeout(() => {
         open = false
         folding = false
+        // Still on the pill itself (the card the pointer was on is gone now).
+        hovering = !!frame.querySelector('.pill:hover')
         if (hovering) armOpen()
       }, FOLD_MS)
     }, CLOSE_AFTER_MS)
@@ -241,6 +243,7 @@
   // Nothing to show any more, or the bar is going away: no card.
   $effect(() => {
     if (leaving || !top || top.inactive) {
+      hovering = false
       clearTimeout(hoverTimer)
       if (!open) return
       unfolded = false
