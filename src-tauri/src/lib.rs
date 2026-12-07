@@ -49,14 +49,15 @@ pub fn run(restarted: bool) {
             app::set_settings,
             app::reset_position,
             app::low_end_running,
-            app::restart
+            app::restart,
+            app::snap_ghost
         ])
         .setup(app::setup)
         .run(ctx)
         .expect("error while running the Pulse app");
 }
 
-/// Low-end mode: WebView2 without the GPU (~17 MB less). Read once, before
+/// Low-end mode: WebView2 without the GPU (a little less memory). Read once, before
 /// any window: every WebView of the bar shares this environment. WebView2
 /// adds the variable to wry's own arguments; one the user set is kept.
 fn low_end() {

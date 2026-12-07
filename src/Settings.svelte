@@ -252,7 +252,7 @@
       <div class="row">
         <div>
           <div class="t">Low-end mode</div>
-          <div class="d">About 17 MB less memory: the processor draws instead of the graphics card. Applies when Pulse restarts.</div>
+          <div class="d">A little less memory: the processor draws instead of the graphics card. Applies when Pulse restarts.</div>
         </div>
         <div class="inline">
           {#if lowEndRunning !== null && lowEndRunning !== settings.low_end}

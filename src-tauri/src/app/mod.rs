@@ -6,6 +6,7 @@
 pub mod details;
 mod ghost;
 pub mod launch;
+mod memory;
 pub mod visibility;
 
 use crate::settings::{self, Settings, ThemeMode};
@@ -60,6 +61,8 @@ static FRAME: Mutex<Frame> = Mutex::new(Frame {
 });
 /// A drop's glide is moving the window: `canvas` leaves it alone.
 static GLIDING: AtomicBool = AtomicBool::new(false);
+/// The card is open (`canvas` is told): its WebView is not trimmed then.
+static CARD_OPEN: AtomicBool = AtomicBool::new(false);
 /// The part of the window that shows and takes the mouse (`canvas`):
 /// left, top, right, bottom, physical px from the window's top left.
 static REGION: Mutex<Option<[i32; 4]>> = Mutex::new(None);
@@ -512,6 +515,22 @@ fn apply_theme(app: &AppHandle) {
     let _ = app.emit("theme", theme_now(app));
 }
 
+/// The snap points' placeholder, made when the pill is pressed (`on`) so it
+/// is ready when a drag comes near one, and closed after a click. Only a
+/// nicety: without it the pill still snaps. Async: building a window in a
+/// synchronous command deadlocks on Windows.
+#[tauri::command]
+pub async fn snap_ghost(app: AppHandle, on: bool) {
+    if !CAN_SNAP {
+        return;
+    }
+    if on {
+        let _ = ghost::create(&app);
+    } else {
+        ghost::close(&app);
+    }
+}
+
 /// Forgets where the pill was dragged: back to the top center of the main
 /// screen.
 #[tauri::command]
@@ -549,6 +568,7 @@ pub fn canvas(
     open: bool,
     region: [f64; 4],
 ) -> Result<(f64, f64), String> {
+    CARD_OPEN.store(open, Ordering::Relaxed);
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let (pos, size) = (
         window.outer_position().map_err(|e| e.to_string())?,
@@ -684,11 +704,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let window = app.get_webview_window("main").ok_or("no main window")?;
     let pulse_dir = state::pulse_dir().ok_or("no home directory")?;
     place(&window, &pulse_dir)?;
-    // The snap points' placeholder: hidden until a drag comes near one. Only
-    // a nicety: without it the pill still snaps.
-    if CAN_SNAP {
-        let _ = ghost::create(app.handle());
-    }
+    memory::start(&window);
     remember_place(&window, pulse_dir.join(PLACE_FILE));
     keep_where_dropped(&window);
     #[cfg(not(windows))]
@@ -815,7 +831,7 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
                 }
             }
             // After landing, so the pill drops into its lit placeholder.
-            ghost::hide(win.app_handle());
+            ghost::close(win.app_handle());
             // After the move: the page fits again (an open card by an edge).
             let _ = win.emit_to("main", "dropped", ());
             if let Ok(bytes) = serde_json::to_vec_pretty(&place) {

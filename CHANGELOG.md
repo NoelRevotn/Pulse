@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Low-end mode** (Settings › Look › Performance, Windows): the bar draws without the graphics card, about 17 MB less memory, with the same look and animations. **Restart now** applies it at once.
+- **Low-end mode** (Settings › Look › Performance, Windows): the bar draws without the graphics card, for a little less memory on top of the trim above, with the same look and animations. **Restart now** applies it at once.
+
+### Changed
+
+- The bar asks WebView2 every minute to give back memory it no longer uses (never while the card is open): on Windows about 25–40 MB instead of ~90 in Task Manager, with the same look and animations.
+- The snap point's placeholder is made when the pill is pressed and closed after the drop, instead of being kept hidden all session: about 15 MB less memory at rest.
 
 ### Fixed
 
