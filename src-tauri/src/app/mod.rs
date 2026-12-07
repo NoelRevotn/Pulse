@@ -1018,13 +1018,46 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
     let mut watcher = notify::recommended_watcher(tx)?;
     watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
     std::thread::spawn(move || {
-        let _watcher = watcher; // lives as long as this thread
+        let mut watcher = watcher; // lives as long as this thread
         let mut idle_since = None;
         let mut waiting = std::collections::HashSet::new();
+        // What the page last got: a transcript line that changes nothing sends nothing.
+        let mut sent = String::new();
+        // The transcripts of working sessions: an interrupt shows only there.
+        let mut transcripts = std::collections::HashSet::<PathBuf>::new();
         loop {
             let now = state::now_ms();
             let set = settings::current();
-            let shown = state::active_sessions(&dir, now, set.inactive_after_ms());
+            let mut shown = state::active_sessions(&dir, now, set.inactive_after_ms());
+            let working: Vec<&state::Shown> = shown
+                .iter()
+                .filter(|s| !s.inactive && s.session.status.working())
+                .collect();
+            let cut = working
+                .iter()
+                .filter(|s| crate::agents::claude::catch_interrupt(&dir, &s.session, now))
+                .count();
+            if cut > 0 {
+                shown = state::active_sessions(&dir, now, set.inactive_after_ms());
+            }
+            let want: std::collections::HashSet<PathBuf> = shown
+                .iter()
+                .filter(|s| !s.inactive && s.session.status.working())
+                .filter_map(|s| s.session.transcript_path.as_deref().map(PathBuf::from))
+                .collect();
+            for gone in transcripts.difference(&want) {
+                let _ = watcher.unwatch(gone);
+            }
+            // Not watchable yet (no file): retried on the next pass, within 30 s.
+            transcripts = want
+                .into_iter()
+                .filter(|p| {
+                    transcripts.contains(p)
+                        || watcher
+                            .watch(p, notify::RecursiveMode::NonRecursive)
+                            .is_ok()
+                })
+                .collect();
             // A session that starts waiting on the user brings a hidden pill back.
             let now_waiting: std::collections::HashSet<String> = shown
                 .iter()
@@ -1048,7 +1081,11 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
                 self::close(&app);
                 return;
             }
-            let _ = app.emit("sessions", shown);
+            let json = serde_json::to_string(&shown).unwrap_or_default();
+            if json != sent {
+                let _ = app.emit("sessions", &shown);
+                sent = json;
+            }
             // Every second while counting down, so the exit is on time.
             let wait = Duration::from_secs(if idle_since.is_some() { 1 } else { 30 });
             match rx.recv_timeout(wait) {
