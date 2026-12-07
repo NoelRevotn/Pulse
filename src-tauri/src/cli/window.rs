@@ -135,8 +135,9 @@ fn setup_plan(mode: Mode) -> Result<Plan, String> {
     }
 }
 
+/// Async: off the window's thread, which closing a bar (up to 3 s) would freeze.
 #[tauri::command]
-fn setup_apply(mode: Mode, delete_all: bool) -> Result<Outcome, String> {
+async fn setup_apply(mode: Mode, delete_all: bool) -> Result<Outcome, String> {
     apply(mode, delete_all)
 }
 
