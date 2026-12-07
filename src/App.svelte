@@ -167,8 +167,14 @@
     if (anyActive) hadSessions = true
   })
   // A picked session that has ended falls back to automatic.
+  // One just cut short shows a moment, wherever it sorts (a Done one may sort
+  // behind another): its red glow is the answer to the Esc.
   const top = $derived(
-    anyActive ? (sessions.find((s) => s.session_id === pinned) ?? sessions[0]) : undefined,
+    anyActive
+      ? (sessions.find((s) => s.session_id === pinned) ??
+          sessions.find((s) => s.session_id === cutId && !s.inactive) ??
+          sessions[0])
+      : undefined,
   )
   const index = $derived(top ? sessions.indexOf(top) : -1)
   const isPinned = $derived(pinned != null && top?.session_id === pinned)
