@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.1] - 2026-12-07
+
 ### Added
 
 - **Low-end mode** (Settings › Look › Performance, Windows): the bar draws without the graphics card, for a little less memory on top of the trim above, with the same look and animations. **Restart now** applies it at once.
@@ -79,3 +81,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Brand assets: the pulse-ring logo (`assets/logo.svg`, with a small variant for 24 px and below) and app icons in the Slate · Cyan palette; `node scripts/icons.mjs` regenerates them.
 - Context % where no statusLine runs (desktop app): resolved like Claude Code resolves its auto-compact window, by reading its env, settings, model catalog and cached auto windows (read-only). Each % says how it was obtained (`statusline`, `rule` or `evidence`); when it cannot be known for sure, only the token count is shown. The terminal statusLine checks this resolution against Claude's own % on every render.
 - Repository foundations: contributing guide, security policy, issue and pull request templates, editor and line-ending settings.
+
+[Unreleased]: https://github.com/NoelRevotn/Pulse/compare/v1.0.0-beta.1...HEAD
+[1.0.0-beta.1]: https://github.com/NoelRevotn/Pulse/releases/tag/v1.0.0-beta.1
