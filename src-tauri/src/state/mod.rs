@@ -982,13 +982,8 @@ mod tests {
         };
         fs::write(dir.join(LIMITS_FILE), serde_json::to_vec(&stored).unwrap()).unwrap();
         let shown = active_sessions(&dir, now, INACTIVE_AFTER_MS);
-        assert!(
-            shown[0]
-                .session
-                .limits
-                .as_ref()
-                .is_none_or(|l| l.five_h.is_none())
-        );
+        let l = shown[0].session.limits.clone().unwrap_or_default();
+        assert_eq!((l.five_h, l.seven_d), (None, None));
         let _ = fs::remove_dir_all(&dir);
     }
 
