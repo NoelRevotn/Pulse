@@ -433,11 +433,12 @@ impl View {
     }
 }
 
-/// Sets the order from Details, most important first.
+/// Sets the order from Details, most important first. Sessions not in
+/// `ids` (removed ones, for now) keep their places after them.
 pub fn set_order(dir: &Path, ids: Vec<String>) -> io::Result<()> {
     let mut view = View::load(dir);
-    view.order = Vec::new();
-    for id in ids {
+    let before = std::mem::take(&mut view.order);
+    for id in ids.into_iter().chain(before) {
         if is_safe_id(&id) && !view.order.contains(&id) {
             view.order.push(id);
         }
@@ -662,6 +663,11 @@ mod tests {
         update(&dir, "claude", "s", now, |s| s.apply(Event::Stop, now)).unwrap();
         assert_eq!(ids(&active_sessions(&dir, now, INACTIVE_AFTER_MS)), ["s"]);
         assert!(dismiss(&dir, "claude", "missing").is_err());
+        // A session whose file is gone is dropped from the view on the next save.
+        dismiss(&dir, "claude", "s").unwrap();
+        fs::remove_file(dir.join("claude-s.json")).unwrap();
+        set_order(&dir, vec![]).unwrap();
+        assert_eq!(View::load(&dir), View::default());
         let _ = fs::remove_dir_all(&dir);
     }
 

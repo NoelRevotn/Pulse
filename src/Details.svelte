@@ -100,17 +100,19 @@
     }
   }
   // Remove asks once more on the same button, so a stray click hides nothing.
-  let confirmRemove = $state(false)
+  /** The session whose Remove was clicked once: only that one is asked again. */
+  let removing: string | null = $state(null)
+  const confirmRemove = $derived(removing != null && removing === selected?.session_id)
   let confirmTimer: ReturnType<typeof setTimeout> | undefined
   async function remove() {
     if (!selected) return
+    clearTimeout(confirmTimer)
     if (!confirmRemove) {
-      confirmRemove = true
-      confirmTimer = setTimeout(() => (confirmRemove = false), 3000)
+      removing = selected.session_id
+      confirmTimer = setTimeout(() => (removing = null), 3000)
       return
     }
-    clearTimeout(confirmTimer)
-    confirmRemove = false
+    removing = null
     error = null
     try {
       await invoke('dismiss_session', { agent: selected.agent, sessionId: selected.session_id })
@@ -158,6 +160,8 @@
   function rowUp() {
     if (dragged && target != null) place(dragged, target)
     justDragged = dragged != null
+    // The click that ends a drag comes right after; if none comes, forget it.
+    setTimeout(() => (justDragged = false), 0)
     press = null
     dragged = null
     target = null
