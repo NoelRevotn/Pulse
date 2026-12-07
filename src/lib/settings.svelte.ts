@@ -21,6 +21,7 @@ export type Settings = {
   close_after_s: number
   inactive_after_min: number
   shortcut: string
+  low_end: boolean
 }
 
 const MAC = navigator.userAgent.includes('Mac')
@@ -45,6 +46,7 @@ export const settings: Settings = $state({
   close_after_s: 10,
   inactive_after_min: 15,
   shortcut: MAC ? 'Cmd+Alt+P' : 'Ctrl+Alt+P',
+  low_end: false,
 })
 
 /** Text size as a scale on the bar's and Details' font sizes. */

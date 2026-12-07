@@ -18,7 +18,7 @@ fn main() {
         [_, cmd, ..] if cmd == "uninstall" => {
             return pulse_lib::cli::window::start(Mode::Uninstall, has("--yes"), has("--all"));
         }
-        [_, flag] if flag == "--bar" => {}
+        [_, flag, ..] if flag == "--bar" => {}
         // Opened by hand (a double-click, or the install script): set up first
         // if Claude Code does not use Pulse yet. Dev builds go straight to the bar.
         [_] if !cfg!(debug_assertions) && pulse_lib::cli::needs_setup() => {
@@ -26,5 +26,5 @@ fn main() {
         }
         _ => {}
     }
-    pulse_lib::run();
+    pulse_lib::run(has(pulse_lib::app::launch::AFTER_RESTART));
 }

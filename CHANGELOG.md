@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Low-end mode** (Settings › Look › Performance, Windows): the bar draws without the graphics card, for a little less memory on top of the trim above, with the same look and animations. **Restart now** applies it at once.
+
 ### Changed
 
 - The bar asks WebView2 every minute to give back memory it no longer uses (never while the card is open): on Windows about 25–40 MB instead of ~90 in Task Manager, with the same look and animations.

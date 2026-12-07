@@ -397,6 +397,24 @@ pub fn set_order(ids: Vec<String>) -> Result<(), String> {
     state::set_order(&dir, ids).map_err(|e| e.to_string())
 }
 
+/// Whether this bar started in low-end mode: Settings offers a restart when
+/// the setting differs.
+pub static LOW_END_RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn low_end_running() -> bool {
+    LOW_END_RUNNING.load(Ordering::Relaxed)
+}
+
+/// Opens a new bar, then this one leaves as on Quit; the new one waits for
+/// its lock and starts with the current settings.
+#[tauri::command]
+pub fn restart(app: AppHandle) -> Result<(), String> {
+    launch::relaunch().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || close(&app));
+    Ok(())
+}
+
 /// The button under an empty pill: closes now, as the countdown would.
 /// The next session opens the bar again.
 #[tauri::command]

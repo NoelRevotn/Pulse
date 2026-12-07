@@ -50,6 +50,47 @@ pub fn ensure_running(pulse_dir: &Path) {
     }
 }
 
+/// The argument of a bar opened by `relaunch`: it waits for the old one's lock.
+pub const AFTER_RESTART: &str = "--after-restart";
+
+/// A new bar that takes over once this one exits (Settings' Restart now).
+pub fn relaunch() -> std::io::Result<()> {
+    spawn_detached_with(&std::env::current_exe()?, &[AFTER_RESTART])
+}
+
+/// The bar's lock, waiting up to `tries` × 100 ms (a restart: the old bar
+/// holds it until it has left).
+pub fn lock_waiting(pulse_dir: &Path, tries: u32) -> Option<File> {
+    (0..tries.max(1)).find_map(|i| {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        lock(pulse_dir)
+    })
+}
+
+/// After a restart the old bar's WebView2 may still be closing, and a new
+/// one made with other arguments (low-end mode) would fail to start.
+/// Chromium holds `lockfile` in its data folder while it runs: up to 5 s.
+#[cfg(windows)]
+pub fn wait_webview_gone(identifier: &str) {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let file = Path::new(&local)
+        .join(identifier)
+        .join("EBWebView")
+        .join("lockfile");
+    for _ in 0..50 {
+        match OpenOptions::new().write(true).open(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            _ => return,
+        }
+    }
+}
+
 /// Called by the bar once it holds the lock.
 pub fn write_pid(pulse_dir: &Path) {
     let _ = std::fs::write(pulse_dir.join(PID_FILE), std::process::id().to_string());
@@ -130,9 +171,13 @@ fn is_pulse(pid: u32) -> bool {
 }
 
 fn spawn_detached(exe: &Path) -> std::io::Result<()> {
+    spawn_detached_with(exe, &[])
+}
+
+fn spawn_detached_with(exe: &Path, extra: &[&str]) -> std::io::Result<()> {
     let mut cmd = Command::new(exe);
     // The bar itself; with no argument, an unset-up Pulse opens setup instead.
-    cmd.arg("--bar");
+    cmd.arg("--bar").args(extra);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -192,6 +237,26 @@ mod tests {
         assert!(lock(&dir).is_none(), "a second bar must not start");
         drop(first);
         assert!(lock(&dir).is_some(), "released when the bar ends");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_restarted_bar_waits_for_the_old_ones_lock() {
+        let dir = std::env::temp_dir().join(format!("pulse-test-wait-{}", std::process::id()));
+        let old = lock(&dir).expect("free lock");
+        assert!(
+            lock_waiting(&dir, 1).is_none(),
+            "a plain start does not wait"
+        );
+        let leaving = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            drop(old);
+        });
+        assert!(
+            lock_waiting(&dir, 20).is_some(),
+            "taken once the old one leaves"
+        );
+        leaving.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

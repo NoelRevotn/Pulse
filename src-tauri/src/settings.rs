@@ -34,6 +34,9 @@ pub struct Settings {
     pub inactive_after_min: u32,
     /// Shows or hides the bar, as `global-hotkey` reads it ("Ctrl+Alt+P").
     pub shortcut: String,
+    /// Windows: WebView2 draws without the GPU (less memory), from the bar's
+    /// next start.
+    pub low_end: bool,
 }
 
 /// The text and number fonts: bundled, or the system's.
@@ -153,6 +156,7 @@ impl Default for Settings {
             close_after_s: 10,
             inactive_after_min: 15,
             shortcut: default_shortcut(),
+            low_end: false,
         }
     }
 }
@@ -265,6 +269,9 @@ mod tests {
         assert_eq!(s.sound, Sound::Chord);
         assert!(s.presence_sound);
         assert!(!Settings::from_json(br#"{"presence_sound": false}"#).presence_sound);
+        // Off unless set: a file from before it existed keeps the GPU.
+        assert!(!s.low_end);
+        assert!(Settings::from_json(br#"{"low_end": true}"#).low_end);
         assert_eq!(s.ctx_warn, 60);
         assert_eq!(s.close_after_s, 30);
         // Part of the alerts: the rest keep their defaults.
