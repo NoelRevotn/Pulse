@@ -250,6 +250,42 @@ fn inside(cx: i32, y: i32, area: Area, pill_w: i32, scale: f64) -> (i32, i32) {
     )
 }
 
+/// The pill (`cx`, `y`: its `Place`) is whole inside the area.
+fn whole_on(area: Area, cx: i32, y: i32, pill_w: i32, scale: f64) -> bool {
+    let px = |v: f64| (v * scale).round() as i32;
+    let (left, top) = (cx - pill_w / 2, y + px(FRAME_TOP));
+    left >= area.x
+        && left + pill_w <= area.x + area.w
+        && top >= area.y
+        && top + px(PILL_HEIGHT) <= area.y + area.h
+}
+
+/// The pill is not whole on any screen: lost, for the shortcut to bring back.
+/// The whole monitor counts, taskbar included: a pill parked over it is not lost.
+pub fn lost(window: &WebviewWindow) -> bool {
+    let (Ok(pos), Ok(size), Ok(scale), Ok(monitors)) = (
+        window.outer_position(),
+        window.outer_size(),
+        window.scale_factor(),
+        window.available_monitors(),
+    ) else {
+        return false;
+    };
+    let frame = Frame::now();
+    let (cx, y) = frame.place((pos.x, pos.y), size.width as i32);
+    let pill_w = frame.pill(size.width as i32, scale);
+    !monitors.iter().any(|m| {
+        let (p, s) = (m.position(), m.size());
+        let area = Area {
+            x: p.x,
+            y: p.y,
+            w: s.width as i32,
+            h: s.height as i32,
+        };
+        whole_on(area, cx, y, pill_w, scale)
+    })
+}
+
 /// The pill's center moved so the whole pill is `EDGE` inside the area.
 fn within(pill_cx: i32, pill_w: i32, area: Area, scale: f64) -> i32 {
     let edge = (EDGE * scale).round() as i32;
@@ -1193,6 +1229,20 @@ mod tests {
         assert!(inside_region(r, 443, 481));
         assert!(!inside_region(r, 444, 450)); // right edge excluded
         assert!(!inside_region(r, 200, 399)); // above: the canvas's empty room
+    }
+
+    #[test]
+    fn a_pill_off_every_screen_is_lost() {
+        // Pill top at y + 16, 32 high; 300 wide around cx.
+        assert!(whole_on(MAIN, 1280, 100, 300, 1.0));
+        assert!(whole_on(MAIN, 150, -16, 300, 1.0)); // touching the corner
+        assert!(!whole_on(MAIN, 149, 100, 300, 1.0)); // 1 px off the left
+        assert!(!whole_on(MAIN, 2411, 100, 300, 1.0)); // off the right
+        assert!(!whole_on(MAIN, 1280, -17, 300, 1.0)); // off the top
+        assert!(!whole_on(MAIN, 1280, 1400 - 48 + 1, 300, 1.0)); // off the bottom
+        // Whole on the left screen, not on the main one.
+        assert!(whole_on(LEFT, -960, 100, 300, 1.0));
+        assert!(!whole_on(MAIN, -960, 100, 300, 1.0));
     }
 
     #[test]

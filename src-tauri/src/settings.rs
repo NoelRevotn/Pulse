@@ -116,6 +116,14 @@ impl Default for Alerts {
     }
 }
 
+/// The fixed shortcut that opens the settings, for when the pill is out of
+/// sight: ⇧⌥⌘P on macOS, Ctrl+Alt+Shift+P elsewhere.
+pub const SETTINGS_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "Cmd+Alt+Shift+P"
+} else {
+    "Ctrl+Alt+Shift+P"
+};
+
 /// The shortcut on this system: ⌥⌘P on macOS, Ctrl+Alt+P elsewhere.
 pub fn default_shortcut() -> String {
     if cfg!(target_os = "macos") {

@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Ctrl+Alt+Shift+P (⇧⌥⌘P on macOS) opens the settings from any app, also with the pill hidden. It is listed in Settings › General › Shortcut.
+- The show/hide shortcut brings back a pill that is off every screen, for example after a monitor was unplugged.
 - With no active session, the button under the pill closes Pulse at once instead of waiting for the close delay. The next Claude session opens it again.
 - A short sound when Pulse opens and when the last session ends, in the chosen sound style. Settings › Alerts › **Open and close** turns it off.
 - Details: drag sessions, or use Alt+↑/↓, to order them by importance. Urgency still comes first: a session waiting on you always leads. Your order decides between sessions with the same status, and the pill's wheel follows it.
