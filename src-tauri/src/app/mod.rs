@@ -273,11 +273,14 @@ pub fn set_order(ids: Vec<String>) -> Result<(), String> {
 /// The next session opens the bar again.
 #[tauri::command]
 pub fn quit(app: AppHandle) {
+    std::thread::spawn(move || close(&app));
+}
+
+/// Plays the exit animation, then exits.
+fn close(app: &AppHandle) {
     let _ = app.emit("closing", ());
-    std::thread::spawn(move || {
-        std::thread::sleep(LEAVE_ANIMATION);
-        app.exit(0);
-    });
+    std::thread::sleep(LEAVE_ANIMATION);
+    app.exit(0);
 }
 
 /// Hides a session until it shows newer activity.
@@ -677,9 +680,7 @@ fn watch_sessions(app: AppHandle, dir: PathBuf) -> notify::Result<()> {
                 set.close_after_ms(),
             );
             if close {
-                let _ = app.emit("closing", ());
-                std::thread::sleep(LEAVE_ANIMATION);
-                app.exit(0);
+                self::close(&app);
                 return;
             }
             let _ = app.emit("sessions", shown);
