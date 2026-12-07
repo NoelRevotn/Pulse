@@ -20,7 +20,7 @@
   --desk: #0b0f15;
   --text: #e6edf5;
   --muted: #8fa0b3;
-  --dim: #5d6b7c;
+  --dim: #7e8ea0;
   --grey: #8494a6;
   --accent: #38c8f0;
   --violet: #a08cff;
@@ -35,6 +35,9 @@
   --glass: linear-gradient(180deg, var(--glass-top), var(--glass-bottom));
   --edge: inset 0 1px 0 var(--edge-color);
   --scheme: dark;
+  /* The font pair, from Settings › Look. */
+  --font-ui: Inter, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
   /* Lightness of the sessions' identity colors. */
   --id-l: 68%;
 }

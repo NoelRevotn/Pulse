@@ -306,12 +306,15 @@ pub fn window_theme() -> Option<tauri::Theme> {
 
 /// The colors on screen now: dark, or with System the system's mode.
 fn theme_now(app: &AppHandle) -> Theme {
+    let system = app.get_webview_window("main").and_then(|w| w.theme().ok());
+    theme_for(system)
+}
+
+/// `system`: the system's mode, if known.
+fn theme_for(system: Option<tauri::Theme>) -> Theme {
     let dark = match settings::current().theme {
         ThemeMode::Dark => true,
-        ThemeMode::System => app
-            .get_webview_window("main")
-            .and_then(|w| w.theme().ok())
-            .is_none_or(|t| t != tauri::Theme::Light),
+        ThemeMode::System => system != Some(tauri::Theme::Light),
     };
     theme::load(dark)
 }
@@ -418,10 +421,11 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // The system switching light and dark: with System, the colors follow.
     let handle = app.handle().clone();
     window.on_window_event(move |event| {
-        if let WindowEvent::ThemeChanged(_) = event
+        // The event's own theme: the window's may not have caught up yet.
+        if let WindowEvent::ThemeChanged(system) = event
             && settings::current().theme == ThemeMode::System
         {
-            let _ = handle.emit("theme", theme_now(&handle));
+            let _ = handle.emit("theme", theme_for(Some(*system)));
         }
     });
     watch_sessions(app.handle().clone(), pulse_dir.join("sessions"))?;

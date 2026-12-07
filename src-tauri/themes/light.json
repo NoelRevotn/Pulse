@@ -20,16 +20,16 @@
     "desk": "#cfd8e3",
     "text": "#1c2430",
     "muted": "#4c5868",
-    "dim": "#647083",
-    "grey": "#5f6b7a",
-    "accent": "#0b7ea6",
+    "dim": "#5a6576",
+    "grey": "#596573",
+    "accent": "#096c8f",
     "violet": "#6449cf",
-    "amber": "#9c6300",
-    "green": "#157a49",
-    "red": "#c43636",
+    "amber": "#8c5900",
+    "green": "#147345",
+    "red": "#b83333",
     "fill-green": "#1a9152",
     "fill-amber": "#b87400",
     "fill-red": "#d6373a",
-    "on-amber": "#ffffff"
+    "on-amber": "#10141a"
   }
 }

@@ -19,11 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The small labels in the dark theme (CONTEXT, THIS SESSION, group descriptions) are lighter, #7e8ea0, to reach WCAG AA contrast (4.5:1, was 2.8:1).
 - Relicensed from MIT to Apache License 2.0, with a NOTICE file.
 
 ### Added
 
-- Themes: Dark, or System, which follows the system's light or dark mode, live. Chosen in Settings › Bar › Look, next to Text size. The light theme is a soft grey with status colors darkened to read on it (AA), and brighter fills for bars and threshold zones (at least 3:1), set apart by a small gap. The themes are `dark.json` and `light.json` in `~/.pulse/themes/`, written there on first use and editable: only known color names and plain colors (`#hex`, `rgb()`, `rgba()`) are taken, and anything else keeps the built-in value. The title bar and scrollbars of Details follow the theme.
+- Fonts, in Settings › Bar › Look: Inter + JetBrains Mono (default), Geist + Geist Mono, IBM Plex Sans + Plex Mono, all bundled (OFL), or the system's (Segoe UI + Cascadia Code on Windows, SF Pro + SF Mono on macOS).
+- Themes: Dark, or System, which follows the system's light or dark mode, live. Chosen in Settings › Bar › Look, next to Text size. The light theme is a soft grey with every text color at least 4.5:1 on all its backgrounds (WCAG AA, checked by a test for both themes), and brighter fills for bars and threshold zones (at least 3:1), set apart by a small gap. The themes are `dark.json` and `light.json` in `~/.pulse/themes/`, written there on first use and editable: only known color names and plain colors (`#hex`, `rgb()`, `rgba()`) are taken, and anything else keeps the built-in value. The title bar and scrollbars of Details follow the theme.
 - Settings, inside Details: the ⚙ at the top of the session list, or the new ⚙ on the card next to Details, opens them. Details then comes to the front over the app you were in. The left column turns into Bar, Alerts and General, with «‹ Sessions» to go back. Each change applies at once to the bar and is saved in `~/.pulse/settings.json`; a missing, broken or partly wrong file never stops Pulse, and each value that cannot be read takes its default.
   - Bar: cost in the pill (usage limits %, USD, or hidden), text size (small, normal, large), card layout with a preview of each (sections, bars, tiles first), the unfold motion with a ▶ preview (morph, cascade), and Reset position (back to the top center of the main screen).
   - Alerts: turn each alert on or off (waiting, done, context or limit high), the sound with ▶ to hear it (chord, soft, low, off), and the thresholds: context 60/85 % and usage limits 70/90 % (amber from · red and alert from), with a bar showing the zones.

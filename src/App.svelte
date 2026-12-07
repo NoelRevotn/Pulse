@@ -643,7 +643,7 @@
     padding: 0 14px 0 4px;
     box-sizing: border-box;
     color: var(--text);
-    font: 500 calc(12.5px * var(--z, 1))/1 Inter, sans-serif;
+    font: 500 calc(12.5px * var(--z, 1))/1 var(--font-ui);
     white-space: nowrap;
   }
   /* The surface is its own layer, so the entrance can stretch it from a
@@ -743,7 +743,7 @@
   }
 
   .mono {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
     font-size: calc(11.5px * var(--z, 1));
     font-variant-numeric: tabular-nums;
   }
@@ -790,7 +790,7 @@
     height: var(--ch);
     transform: translateX(-50%);
     color: var(--text);
-    font: 500 calc(12.5px * var(--z, 1))/1.3 Inter, sans-serif;
+    font: 500 calc(12.5px * var(--z, 1))/1.3 var(--font-ui);
     text-align: left;
   }
   .card .surf {
@@ -891,7 +891,7 @@
     display: block;
     margin-bottom: 6px;
     color: var(--dim);
-    font: 600 calc(10px * var(--z, 1)) Inter, sans-serif;
+    font: 600 calc(10px * var(--z, 1)) var(--font-ui);
     letter-spacing: 0.08em;
   }
   .k {
@@ -1015,7 +1015,7 @@
     border-radius: 8px;
     background: var(--border);
     color: var(--text);
-    font: 600 calc(12px * var(--z, 1)) Inter, sans-serif;
+    font: 600 calc(12px * var(--z, 1)) var(--font-ui);
     cursor: pointer;
   }
   .btn:disabled {

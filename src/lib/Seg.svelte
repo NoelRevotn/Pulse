@@ -69,7 +69,7 @@
     border: 0;
     background: none;
     color: var(--muted);
-    font: 500 12.5px Inter, sans-serif;
+    font: 500 12.5px var(--font-ui);
     cursor: pointer;
     transition: color 0.2s;
   }

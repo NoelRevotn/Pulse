@@ -5,6 +5,13 @@ import { followTheme } from './lib/theme'
 import '@fontsource/inter/latin-500.css'
 import '@fontsource/inter/latin-600.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
+// The other pairs in Settings › Look: loaded only when picked.
+import '@fontsource/geist-sans/latin-500.css'
+import '@fontsource/geist-sans/latin-600.css'
+import '@fontsource/geist-mono/latin-500.css'
+import '@fontsource/ibm-plex-sans/latin-500.css'
+import '@fontsource/ibm-plex-sans/latin-600.css'
+import '@fontsource/ibm-plex-mono/latin-500.css'
 
 // One page, three windows: the bar, Details (?view=details) and the snap
 // point placeholder (?view=ghost). Loaded apart,

@@ -134,6 +134,15 @@
       />
     </div>
     <div class="row">
+      <div><div class="t">Font</div><div class="d">Text and numbers. All built in, or your system's.</div></div>
+      <Seg
+        label="Font"
+        value={settings.font}
+        options={[['inter', 'Inter'], ['geist', 'Geist'], ['plex', 'Plex'], ['system', 'System']]}
+        onpick={(v) => set({ font: v })}
+      />
+    </div>
+    <div class="row">
       <div><div class="t">Text size</div><div class="d">The pill and its card.</div></div>
       <Seg
         label="Text size"
@@ -355,7 +364,7 @@
   }
   .K {
     color: var(--text);
-    font: 600 12.5px Inter, sans-serif;
+    font: 600 12.5px var(--font-ui);
   }
   .gd {
     color: var(--dim);

@@ -107,6 +107,39 @@ mod tests {
         assert_eq!((d.scheme.as_str(), l.scheme.as_str()), ("dark", "light"));
     }
 
+    fn luminance(hex: &str) -> f64 {
+        let h = hex.trim_start_matches('#');
+        let c = |i: usize| {
+            let x = f64::from(u8::from_str_radix(&h[i..i + 2], 16).unwrap()) / 255.0;
+            if x <= 0.03928 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * c(0) + 0.7152 * c(2) + 0.0722 * c(4)
+    }
+
+    #[test]
+    fn text_reads_on_every_background_aa() {
+        for dark in [true, false] {
+            let c = builtin(dark).colors;
+            for fg in [
+                "text", "muted", "dim", "grey", "accent", "violet", "amber", "green", "red",
+            ] {
+                for bg in ["bg", "side", "surface", "raised"] {
+                    let (a, b) = (luminance(&c[fg]), luminance(&c[bg]));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(
+                        ratio >= 4.5,
+                        "{}: {fg} on {bg} is {ratio:.2}",
+                        builtin(dark).name
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_css_defaults_match_the_dark_theme() {
         let css = include_str!("../../src/lib/tokens.css");

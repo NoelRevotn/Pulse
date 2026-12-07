@@ -349,7 +349,7 @@
     margin: 0;
     background: var(--bg);
     color: var(--text);
-    font: 500 13px/1.35 Inter, sans-serif;
+    font: 500 13px/1.35 var(--font-ui);
   }
   :global(#app) {
     height: 100%;
@@ -359,7 +359,7 @@
     height: 100%;
   }
   .mono {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
   }
@@ -374,7 +374,7 @@
   }
   .K {
     color: var(--dim);
-    font: 600 10px Inter, sans-serif;
+    font: 600 10px var(--font-ui);
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
@@ -411,7 +411,7 @@
     border-radius: 10px;
     color: var(--c);
     background: color-mix(in srgb, var(--c) 14%, transparent);
-    font: 600 11.5px Inter, sans-serif;
+    font: 600 11.5px var(--font-ui);
     white-space: nowrap;
   }
   .stat svg {
