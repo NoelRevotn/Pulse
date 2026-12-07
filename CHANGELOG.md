@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Details: drag sessions, or use Alt+↑/↓, to order them by importance. Urgency still comes first: a session waiting on you always leads. Your order decides between sessions with the same status, and the pill's wheel follows it.
+- Details: **Remove** hides a stuck or finished session until it shows new activity. It asks once more before hiding. The order and removals are kept in `~/.pulse/sessions/view`.
 - `pulse setup` connects Pulse to Claude Code. A window first shows what will change and the exact diff of `~/.claude/settings.json`, and writes only after you confirm. Setup copies Pulse to `~/.pulse/bin`, saves a copy of your settings in `~/.pulse/backups/`, then adds Pulse's 10 hooks and its status line, leaving everything else as it was. A status line you already had keeps working (Pulse runs it after its own) and comes back on uninstall. `--yes` does the same without the window.
 - `pulse uninstall` removes only what Pulse added. If settings.json was not changed since setup, it comes back byte for byte. It closes a running bar, and can also delete `~/.pulse`.
 - Opening Pulse by hand (a double-click) before it is connected shows the setup window instead of the bar.

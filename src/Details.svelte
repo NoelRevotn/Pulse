@@ -99,6 +99,77 @@
       error = `Could not open the ${what}: ${e}`
     }
   }
+  // Remove asks once more on the same button, so a stray click hides nothing.
+  let confirmRemove = $state(false)
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined
+  async function remove() {
+    if (!selected) return
+    if (!confirmRemove) {
+      confirmRemove = true
+      confirmTimer = setTimeout(() => (confirmRemove = false), 3000)
+      return
+    }
+    clearTimeout(confirmTimer)
+    confirmRemove = false
+    error = null
+    try {
+      await invoke('dismiss_session', { agent: selected.agent, sessionId: selected.session_id })
+    } catch (e) {
+      error = `Could not remove the session: ${e}`
+    }
+  }
+
+  /** Moves a session to `to`, a place between rows (0 = first), and saves the order. */
+  async function place(id: string, to: number) {
+    const from = sessions.findIndex((s) => s.session_id === id)
+    if (from < 0 || to === from || to === from + 1) return
+    const moved = sessions.filter((s) => s.session_id !== id)
+    moved.splice(to > from ? to - 1 : to, 0, sessions[from])
+    // Shown at once; urgency still wins when the next list comes in.
+    sessions = moved
+    try {
+      await invoke('set_order', { ids: moved.map((s) => s.session_id) })
+    } catch (e) {
+      error = `Could not save the order: ${e}`
+    }
+  }
+
+  // Dragging a row with the pointer (not HTML5 drag and drop, which the
+  // webview can take over for files). It starts once the pointer moves a little.
+  let list: HTMLElement
+  let press: { id: string; y: number } | null = null
+  let dragged: string | null = $state(null)
+  /** Where the dragged row would land: a place between rows. */
+  let target: number | null = $state(null)
+  let justDragged = false
+  function rowDown(e: PointerEvent, id: string) {
+    if (e.button !== 0) return
+    press = { id, y: e.clientY }
+    ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
+  }
+  function rowMove(e: PointerEvent) {
+    if (!press || (!dragged && Math.abs(e.clientY - press.y) < 4)) return
+    dragged = press.id
+    target = [...list.querySelectorAll('.si')].filter((r) => {
+      const b = r.getBoundingClientRect()
+      return b.top + b.height / 2 < e.clientY
+    }).length
+  }
+  function rowUp() {
+    if (dragged && target != null) place(dragged, target)
+    justDragged = dragged != null
+    press = null
+    dragged = null
+    target = null
+  }
+  function rowKey(e: KeyboardEvent, i: number) {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+    e.preventDefault()
+    const id = sessions[i].session_id
+    if (e.key === 'ArrowUp' && i > 0) place(id, i - 1)
+    if (e.key === 'ArrowDown' && i < sessions.length - 1) place(id, i + 2)
+  }
+
   async function copyId() {
     if (!selected) return
     try {
@@ -153,14 +224,26 @@
       <span class="K">Sessions · {sessions.length}</span>
       <button class="gear" onclick={() => (page = 'settings')} title="Settings" aria-label="Settings">⚙</button>
     </div>
-    <div class="list" role="navigation" aria-label="Sessions">
-      {#each sessions as s (s.session_id)}
+    <div class="list" role="navigation" aria-label="Sessions" bind:this={list}>
+      {#each sessions as s, i (s.session_id)}
         <button
           class="si"
           class:sel={s === selected}
           class:inactive={s.inactive}
+          class:dragged={s.session_id === dragged}
+          class:drop-before={target === i}
+          class:drop-after={target === sessions.length && i === sessions.length - 1}
           style:--h={hue(s.session_id)}
-          onclick={() => (picked = s.session_id)}
+          onclick={() => {
+            if (justDragged) return void (justDragged = false)
+            picked = s.session_id
+          }}
+          onpointerdown={(e) => rowDown(e, s.session_id)}
+          onpointermove={rowMove}
+          onpointerup={rowUp}
+          onpointercancel={rowUp}
+          onkeydown={(e) => rowKey(e, i)}
+          title="Drag, or Alt+↑/↓, to order sessions of the same status"
           aria-current={s === selected ? 'true' : undefined}
         >
           <span class="l1"><span class="id" aria-hidden="true"></span>{name(s)}</span>
@@ -331,6 +414,9 @@
         </button>
         <button class="btn" disabled={!s.cwd} onclick={() => reveal('folder')} title={s.cwd ?? undefined}>
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 3h3l1 1.2h5V10h-9z" /></svg>Folder
+        </button>
+        <button class="btn" class:danger={confirmRemove} onclick={remove} title="Hide this session until it shows new activity">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" /></svg>{confirmRemove ? 'Remove?' : 'Remove'}
         </button>
         <span class="sp"></span>
         {#if error}<span class="err" role="alert">{error}</span>{:else}<span class="dim mono">{s.session_id.slice(0, 8)}…</span>{/if}
@@ -644,6 +730,15 @@
     border-color: var(--border);
     box-shadow: inset 3px 0 0 var(--h);
   }
+  .si.dragged {
+    opacity: 0.5;
+  }
+  .si.drop-before {
+    box-shadow: inset 0 2px 0 var(--accent);
+  }
+  .si.drop-after {
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
   .si.inactive {
     opacity: 0.6;
   }
@@ -838,6 +933,10 @@
     font-weight: 600;
     font-size: 12px;
     cursor: pointer;
+  }
+  .btn.danger {
+    border-color: var(--red);
+    color: var(--red);
   }
   .btn:hover:not(:disabled) {
     border-color: var(--stronger);
