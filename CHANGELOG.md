@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An alert folds away when its time is up: its glow fades, the message folds and the figures unfold back, instead of vanishing at once. With reduced motion it ends at once, as before. The alert's beat and glow are a little subtler.
 - The small labels in the dark theme (CONTEXT, THIS SESSION, group descriptions) are lighter, #7e8ea0, to reach WCAG AA contrast (4.5:1, was 2.8:1).
 - Relicensed from MIT to Apache License 2.0, with a NOTICE file.
 
