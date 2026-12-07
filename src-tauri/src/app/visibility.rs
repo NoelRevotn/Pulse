@@ -232,8 +232,16 @@ mod fullscreen {
     pub fn watch(app: AppHandle) {
         std::thread::spawn(move || {
             let mut last = now();
+            let mut front = super::foreground();
             loop {
                 std::thread::sleep(Duration::from_secs(1));
+                // Another window came to the front: one that is always on top
+                // too would sit over the pill until it was clicked.
+                let now_front = super::foreground();
+                if now_front != front {
+                    front = now_front;
+                    super::raise(&app);
+                }
                 let full = now();
                 if full != last {
                     last = full;
@@ -245,6 +253,61 @@ mod fullscreen {
             }
         });
     }
+}
+
+/// The foreground window's handle, as a number.
+#[cfg(windows)]
+fn foreground() -> usize {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    }
+    // SAFETY: no arguments; returns a handle or null.
+    unsafe { GetForegroundWindow() as usize }
+}
+
+/// A shown pill back on top of the always-on-top windows, without taking
+/// the focus. Not mid-drag: the OS is moving it.
+#[cfg(windows)]
+fn raise(app: &tauri::AppHandle) {
+    use std::ffi::c_void;
+    use tauri::Manager;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            after: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+    let shown = STATE.lock().is_ok_and(|s| s.shown);
+    if !shown || super::mouse_held() {
+        return;
+    }
+    let Some(Ok(hwnd)) = app.get_webview_window("main").map(|w| w.hwnd()) else {
+        return;
+    };
+    // SAFETY: a live window of this app; only its z-order changes.
+    unsafe {
+        SetWindowPos(
+            hwnd.0,
+            HWND_TOPMOST as *mut c_void,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+    };
 }
 
 /// macOS: expected to keep the pill out of a fullscreen app's Space by
