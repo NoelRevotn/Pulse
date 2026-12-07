@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Leaving the card and coming back while it folds no longer reopens it at once. It finishes closing, and the card opens again after the usual rest on the pill. A slip under 300 ms still keeps it open.
 - Switching from an inactive session back to an active one with the wheel opens the card again, without leaving and re-entering the pill.
 - Broken or empty session files no longer stop the bar or a hook. When the bar starts it clears ended sessions, broken files and temp files left by a crash, and a session with no activity for 24 h is no longer shown.
-- A new session shows the account's 5h and 7d usage right away. Claude Code sends the limits only after a session's first reply, so a session without them now shows the latest ones another session reported, as long as their window has not reset.
+- A new session shows the account's 5h and 7d usage right away. Claude Code sends the limits only after a session's first reply, so a session without them now shows the latest ones another session reported, as long as their window has not reset. They are kept in `~/.pulse/limits`, so they outlive the sessions that reported them.
 
 ### Changed
 

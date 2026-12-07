@@ -466,6 +466,10 @@ pub struct View {
 
 const VIEW_FILE: &str = "view";
 
+/// The latest usage limits seen, for sessions that have none yet. No `.json`,
+/// like `view`, so it is never read as a session nor pruned.
+const LIMITS_FILE: &str = "limits";
+
 impl View {
     /// A missing or broken file is an empty view.
     pub fn load(dir: &Path) -> View {
@@ -561,16 +565,31 @@ pub fn active_sessions(dir: &Path, now_ms: u64, inactive_after_ms: u64) -> Vec<S
             .unwrap_or(usize::MAX)
     };
     // Limits belong to the account, but Claude sends them only after a
-    // session's first reply: a new session borrows the latest known ones.
+    // session's first reply: a new session borrows the latest known ones,
+    // kept in a file so they outlive the sessions that reported them.
     // Within a window the % only rises, so the highest unexpired one is the latest.
+    let stored: Limits = fs::read(dir.join(LIMITS_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
     let latest = |pick: fn(&Limits) -> &Option<Limit>| {
         sessions
             .iter()
-            .filter_map(|s| pick(s.session.limits.as_ref()?).clone())
+            .filter_map(|s| s.session.limits.as_ref())
+            .chain([&stored])
+            .filter_map(|l| pick(l).clone())
             .filter(|l| l.resets_at.is_none_or(|r| r.saturating_mul(1000) > now_ms))
             .max_by(|a, b| a.pct.total_cmp(&b.pct))
     };
     let (five_h, seven_d) = (latest(|l| &l.five_h), latest(|l| &l.seven_d));
+    let known = Limits {
+        five_h: five_h.clone(),
+        seven_d: seven_d.clone(),
+    };
+    // Only on a change: the write refreshes the bar, which reads this again.
+    if known != stored && (five_h.is_some() || seven_d.is_some()) {
+        let _ = serde_json::to_vec(&known).map(|b| write_atomic(&dir.join(LIMITS_FILE), &b));
+    }
     if five_h.is_some() || seven_d.is_some() {
         for s in &mut sessions {
             let l = s.session.limits.get_or_insert_default();
@@ -901,6 +920,14 @@ mod tests {
         assert_eq!(pcts("new"), (Some(93.0), Some(62.0)));
         // A session missing only one window borrows just that one.
         assert_eq!(pcts("mid"), (Some(93.0), Some(62.0)));
+        // Once the sessions that reported them are gone, a new one still gets them.
+        for id in ["old", "mid", "week"] {
+            fs::remove_file(dir.join(format!("claude-{id}.json"))).unwrap();
+        }
+        let shown = active_sessions(&dir, now, INACTIVE_AFTER_MS);
+        let l = shown[0].session.limits.as_ref().unwrap();
+        assert_eq!(l.five_h.as_ref().map(|l| l.pct), Some(93.0));
+        assert_eq!(l.seven_d.as_ref().map(|l| l.pct), Some(62.0));
         let _ = fs::remove_dir_all(&dir);
     }
 
