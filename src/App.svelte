@@ -165,12 +165,12 @@
   let leaving = $state(false)
   /** First data is in and painted: play the entrance (started earlier, it ran unseen). */
   let entered = $state(false)
-  /** The entrance's 0.9 s: figures made later (after an alert, a timer) must not replay it. */
+  /** The entrance (0.9 s, kept 1 s so the class outlasts it): figures made later (after an alert, a timer) must not replay it. */
   let arriving = $state(false)
   $effect(() => {
     arriving = entered
     if (!entered) return
-    const t = setTimeout(() => (arriving = false), 900)
+    const t = setTimeout(() => (arriving = false), 1000)
     return () => clearTimeout(t)
   })
   let now = $state(Date.now())
