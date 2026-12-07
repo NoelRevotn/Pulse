@@ -101,6 +101,102 @@ fn parse(line: &[u8]) -> Option<Latest> {
     })
 }
 
+/// The shape of a line, for [`interrupted_at`]: who wrote it and what kind
+/// of blocks it holds. Text is skipped by serde, never kept.
+#[derive(Deserialize)]
+struct Shape {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(rename = "isSidechain", default)]
+    is_sidechain: bool,
+    #[serde(rename = "isMeta", default)]
+    is_meta: bool,
+    /// Only a prompt the user sent has these.
+    #[serde(rename = "permissionMode")]
+    permission_mode: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "promptSource")]
+    prompt_source: Option<serde::de::IgnoredAny>,
+    timestamp: Option<String>,
+    message: Option<ShapeMessage>,
+}
+
+#[derive(Deserialize)]
+struct ShapeMessage {
+    content: Option<Content>,
+}
+
+/// A prompt is plain text (skipped); Claude's own lines are blocks.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Content {
+    Blocks(Vec<Block>),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct Block {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+/// When the user cut the turn short (Esc, or a rejected permission), if the
+/// main conversation's last line says so; ms since the epoch. Claude sends
+/// no `Stop` then, but writes a `user` line of `text` blocks that, unlike a
+/// prompt, has no `permissionMode` or `promptSource`. Read by shape only.
+// shortcut: Claude's transcript format is not a contract; `idle_prompt`
+// covers a change, a minute late. Seen in 2.1.308-2.1.337.
+pub fn interrupted_at(path: &Path) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(TAIL_SIZES[0]);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    let last = tail
+        .split(|b| *b == b'\n')
+        .rev()
+        .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
+        .map(|l| serde_json::from_slice::<Shape>(l).ok())
+        // The main conversation's last message; bookkeeping lines are skipped.
+        .find(|s| {
+            s.as_ref().is_none_or(|s| {
+                matches!(s.kind.as_str(), "user" | "assistant") && !s.is_sidechain && !s.is_meta
+            })
+        })??;
+    let blocks = match last.message?.content? {
+        Content::Blocks(b) => b,
+        Content::Other(_) => return None,
+    };
+    let cut = last.kind == "user"
+        && last.permission_mode.is_none()
+        && last.prompt_source.is_none()
+        && !blocks.is_empty()
+        && blocks.iter().all(|b| b.kind == "text");
+    cut.then(|| last.timestamp.as_deref().and_then(epoch_ms))?
+}
+
+/// "2026-12-07T08:30:00.123Z" (UTC, as Claude writes it) in ms since the epoch.
+fn epoch_ms(t: &str) -> Option<u64> {
+    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (h, min, sec) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    let ms = match t.get(19..20) {
+        Some(".") => n(20..23).unwrap_or(0),
+        _ => 0,
+    };
+    // Days from 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(((days * 24 + h) * 60 + min) * 60 + sec)
+        .ok()?
+        .checked_mul(1000)?
+        .checked_add(ms as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +244,70 @@ mod tests {
         drop(f);
         assert_eq!(latest(&path).unwrap().tokens.out, 145);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A transcript of these lines (anonymized shapes of real ones).
+    fn lines(name: &str, lines: &[&str]) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("pulse-cut-{name}-{}.jsonl", std::process::id()));
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        path
+    }
+
+    const PROMPT: &str = r#"{"type":"user","message":{"content":"a prompt"},"timestamp":"2026-12-07T08:00:00.000Z"}"#;
+    const REPLY: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use"}]},"timestamp":"2026-12-07T08:00:05.000Z"}"#;
+    const REJECTED: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]},"toolUseResult":"User rejected tool use","timestamp":"2026-12-07T08:00:06.000Z"}"#;
+    const CUT: &str = r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]},"isSidechain":false,"timestamp":"2026-12-07T08:00:07.250Z"}"#;
+    const NOISE: &str = r#"{"type":"queue-operation","operation":"x"}"#;
+
+    #[test]
+    fn an_interrupt_is_seen_by_its_shape() {
+        let at = Some(epoch_ms("2026-12-07T08:00:07.250Z").unwrap());
+        // Esc while thinking, and a rejected permission; bookkeeping after it.
+        for (name, ls) in [
+            ("esc", vec![PROMPT, REPLY, CUT, NOISE, NOISE]),
+            ("reject", vec![PROMPT, REPLY, REJECTED, CUT]),
+        ] {
+            let p = lines(name, &ls);
+            assert_eq!(interrupted_at(&p), at, "{name}");
+            std::fs::remove_file(&p).unwrap();
+        }
+        // Not cut: a reply, a tool result, a new prompt after the interrupt,
+        // a desktop prompt (text blocks, but with promptSource), a meta line.
+        let desktop = r#"{"type":"user","permissionMode":"default","promptSource":"x","message":{"content":[{"type":"text","text":"hi"}]},"timestamp":"2026-12-07T08:00:09.000Z"}"#;
+        let meta =
+            r#"{"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":"x"}]}}"#;
+        for (name, ls) in [
+            ("reply", vec![PROMPT, REPLY]),
+            ("result", vec![PROMPT, REPLY, REJECTED]),
+            ("again", vec![CUT, PROMPT]),
+            ("desktop", vec![REPLY, desktop]),
+            ("meta", vec![PROMPT, REPLY, meta]),
+        ] {
+            let p = lines(name, &ls);
+            assert_eq!(interrupted_at(&p), None, "{name}");
+            std::fs::remove_file(&p).unwrap();
+        }
+        // After a meta line, the interrupt before it still counts.
+        let p = lines("meta-after", &[PROMPT, CUT, meta]);
+        assert_eq!(interrupted_at(&p), at);
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn timestamps_in_ms() {
+        assert_eq!(epoch_ms("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(epoch_ms("2000-03-01T00:00:01.500Z"), Some(951_868_801_500));
+        assert_eq!(
+            epoch_ms("2024-02-29T23:59:59.999Z"),
+            Some(1_709_251_199_999)
+        );
+        assert_eq!(
+            epoch_ms("2026-12-07T08:00:07.250Z"),
+            Some(1_796_630_407_250)
+        );
+        assert_eq!(epoch_ms("2026-12-07T08:00:07Z"), Some(1_796_630_407_000));
+        assert_eq!(epoch_ms("garbage"), None);
     }
 
     #[test]

@@ -8,13 +8,13 @@
   import Settings from './Settings.svelte'
   import { followSettings, settings } from './lib/settings.svelte'
   import {
-    LABELS,
     WORKING,
     count,
     currentLimit,
     elapsed,
     resetText,
     shortModel,
+    statusLabel,
     usd,
     type Session,
   } from './lib/session'
@@ -36,12 +36,7 @@
   }
   const name = (s: Session) =>
     s.project ?? s.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? s.session_id.slice(0, 8)
-  const label = (s: Session) =>
-    s.inactive
-      ? 'Inactive'
-      : s.status === 'running' && s.status_detail
-        ? `Running: ${s.status_detail}`
-        : LABELS[s.status]
+  const label = statusLabel
   const time = (ms: number) =>
     new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
   const level = (pct: number) => (pct >= settings.ctx_high ? 'high' : pct >= settings.ctx_warn ? 'warn' : '')

@@ -86,6 +86,10 @@ fn handle(
         .and_then(transcript::latest);
     let model_id = latest.as_ref().and_then(|l| l.model_id.clone()).or(p.model);
     let prior = Session::load(dir, AGENT, &p.session_id).ok();
+    // Only cuts a turn short: a session Pulse never saw is not made up.
+    if matches!(event, Event::Idle) && prior.is_none() {
+        return Ok(());
+    }
     let start = (event_name == "SessionStart")
         .then_some(p.source.as_deref())
         .flatten();
@@ -193,6 +197,37 @@ fn context(
     (ctx, at_auto)
 }
 
+/// A working session whose turn the user cut short (Esc, a rejected
+/// permission) turns Done: Claude sends no hook then, so the bar checks the
+/// transcript when it changes. True if it turned Done.
+pub fn catch_interrupt(dir: &Path, s: &Session, now_ms: u64) -> bool {
+    if s.agent != AGENT || !s.status.working() {
+        return false;
+    }
+    let Some(at) = s
+        .transcript_path
+        .as_deref()
+        .and_then(|p| transcript::interrupted_at(Path::new(p)))
+    else {
+        return false;
+    };
+    // An interrupt from before this turn's prompt is old news. A second of
+    // slack: the hook stamps the turn a moment after Claude writes the prompt.
+    let this_turn = |s: &Session| s.turn_started_at.is_none_or(|t| at + 1000 >= t);
+    if !this_turn(s) {
+        return false;
+    }
+    let mut cut = false;
+    let saved = state::update(dir, AGENT, &s.session_id, now_ms, |s| {
+        // Under the lock: a new prompt may have started a turn meanwhile.
+        if this_turn(s) && s.status.working() {
+            s.apply(Event::Interrupted, now_ms);
+            cut = true;
+        }
+    });
+    saved.is_ok() && cut
+}
+
 /// Fields both hooks and the statusLine report.
 fn set_location(s: &mut Session, cwd: Option<String>, transcript_path: Option<String>) {
     if let Some(cwd) = cwd {
@@ -220,6 +255,8 @@ fn to_event(event_name: &str, p: &Payload) -> Option<Event> {
         "Notification" if p.notification_type.as_deref() == Some("permission_prompt") => {
             Event::WaitingForUser
         }
+        // Idle at the prompt for a minute: a turn still "working" was cut short.
+        "Notification" if p.notification_type.as_deref() == Some("idle_prompt") => Event::Idle,
         "PreCompact" => Event::Compacting,
         "Stop" => Event::Stop,
         "SessionEnd" => Event::SessionEnd,
@@ -436,6 +473,87 @@ mod tests {
         assert!(handle("Stop", "not json", &dir, &dir, None, 0).is_err());
         assert!(handle("Stop", r#"{"session_id":"../x"}"#, &dir, &dir, None, 0).is_err());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn an_idle_prompt_ends_only_a_turn_left_working() {
+        let dir = temp_dir("idle");
+        let idle = |dir: &Path| {
+            let p = format!(r#"{{"session_id":"{ID}","notification_type":"idle_prompt"}}"#);
+            handle("Notification", &p, dir, dir, None, 9).unwrap();
+            Session::load(dir, AGENT, ID).unwrap()
+        };
+        for (from, to, detail) in [
+            (Status::Thinking, Status::Done, Some(state::INTERRUPTED)),
+            (Status::Running, Status::Done, Some(state::INTERRUPTED)),
+            // A permission prompt is a wait, not a cut; nor is a finished turn.
+            (Status::Waiting, Status::Waiting, None),
+            (Status::Done, Status::Done, None),
+            (Status::Ready, Status::Ready, None),
+        ] {
+            state::update(&dir, AGENT, ID, 0, |s| {
+                (s.status, s.status_detail) = (from, None)
+            })
+            .unwrap();
+            let s = idle(&dir);
+            assert_eq!(
+                (s.status, s.status_detail.as_deref()),
+                (to, detail),
+                "{from:?}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_interrupt_in_the_transcript_ends_the_turn() {
+        let dir = temp_dir("cut");
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("t.jsonl");
+        let cut = r#"{"type":"user","message":{"content":[{"type":"text","text":"x"}]},"timestamp":"2026-12-07T08:00:07.000Z"}"#;
+        std::fs::write(&t, cut).unwrap();
+        let at = 1_796_630_407_000;
+        let session = |status, started| {
+            state::update(&dir, AGENT, ID, 0, |s| {
+                s.status = status;
+                s.turn_started_at = Some(started);
+                s.transcript_path = Some(t.display().to_string());
+            })
+            .unwrap();
+            Session::load(&dir, AGENT, ID).unwrap()
+        };
+        // An interrupt from an earlier turn: this one goes on.
+        assert!(!catch_interrupt(
+            &dir,
+            &session(Status::Thinking, at + 1001),
+            at + 1005
+        ));
+        assert_eq!(
+            Session::load(&dir, AGENT, ID).unwrap().status,
+            Status::Thinking
+        );
+        // Esc right after the prompt, before the hook stamped the turn: counts.
+        assert!(catch_interrupt(
+            &dir,
+            &session(Status::Thinking, at + 300),
+            at + 305
+        ));
+        // In this turn, also while waiting on a rejected permission.
+        for status in [Status::Running, Status::Waiting] {
+            assert!(catch_interrupt(&dir, &session(status, at - 1), at + 5));
+            let s = Session::load(&dir, AGENT, ID).unwrap();
+            assert_eq!(
+                (s.status, s.status_detail.as_deref()),
+                (Status::Done, Some(state::INTERRUPTED))
+            );
+        }
+        // Not working any more: left alone.
+        assert!(!catch_interrupt(
+            &dir,
+            &session(Status::Done, at - 1),
+            at + 5
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -13,6 +13,8 @@
     elapsed,
     resetText,
     shortModel,
+    statusLabel,
+    INTERRUPTED,
     usd,
     type Limit,
     type Session,
@@ -76,6 +78,13 @@
     armed.clear()
   })
 
+  /** A session the user just cut short: its pill glows red a moment (no message or sound). */
+  const CUT_MS = 3000
+  let cutId: string | null = $state(null)
+  /** Its glow: off first, so it fades before the pill goes back to the top session. */
+  let cutGlow = $state(false)
+  let cutTimer: ReturnType<typeof setTimeout> | undefined
+
   /** Takes a new session list and raises the most important alert in it. */
   function update(list: Session[]) {
     let next: Omit<Alert, 'id'> | null = null
@@ -103,7 +112,22 @@
         raise({ kind: 'waiting', label: LABELS.waiting, msg: where ? `in ${where}` : 'Claude needs you' })
       if (!before) continue
       check(`ctx:${s.session_id}`, 'Context', s.ctx_pct, 'compacts soon', settings.ctx_high)
-      if (s.status === 'done' && WORKING.includes(before.status))
+      // Cut short by the user: they know, no "finished"; a red glow says it took.
+      if (s.status === 'done' && WORKING.includes(before.status) && s.status_detail === INTERRUPTED) {
+        clearTimeout(cutTimer)
+        cutId = s.session_id
+        cutGlow = true
+        cutTimer = setTimeout(() => {
+          cutGlow = false
+          // After the glow's fade (::before's 0.3 s); the figures unfold back, as after an alert.
+          cutTimer = setTimeout(() => {
+            cutId = null
+            returning = !matchMedia('(prefers-reduced-motion: reduce)').matches
+            cutTimer = setTimeout(() => (returning = false), 500)
+          }, 300)
+        }, CUT_MS)
+      }
+      if (s.status === 'done' && WORKING.includes(before.status) && s.status_detail !== INTERRUPTED)
         raise({
           kind: 'done',
           label: LABELS.done,
@@ -154,8 +178,14 @@
     if (anyActive) hadSessions = true
   })
   // A picked session that has ended falls back to automatic.
+  // One just cut short shows a moment, wherever it sorts (a Done one may sort
+  // behind another): its red glow is the answer to the Esc.
   const top = $derived(
-    anyActive ? (sessions.find((s) => s.session_id === pinned) ?? sessions[0]) : undefined,
+    anyActive
+      ? (sessions.find((s) => s.session_id === pinned) ??
+          sessions.find((s) => s.session_id === cutId && !s.inactive) ??
+          sessions[0])
+      : undefined,
   )
   const index = $derived(top ? sessions.indexOf(top) : -1)
   const isPinned = $derived(pinned != null && top?.session_id === pinned)
@@ -167,13 +197,7 @@
   const waitingElsewhere = $derived(
     sessions.filter((s) => s.status === 'waiting' && !s.inactive && s !== top).length,
   )
-  const label = $derived(
-    top?.inactive
-      ? 'Inactive'
-      : top?.status === 'running' && top.status_detail
-        ? `Running: ${top.status_detail}`
-        : top && LABELS[top.status],
-  )
+  const label = $derived(top && statusLabel(top))
   const since = $derived(top && (top.turn_started_at ?? top.updated_at))
   const current = (l: Limit | null | undefined) => currentLimit(l, now)
   const resets = (l: Limit) => resetText(l, now)
@@ -460,6 +484,8 @@
     class:leaving
     class:open
     class:alerting={alert != null && !ending}
+    class:interrupted={!alert && top != null && top.session_id === cutId}
+    class:glowing={cutGlow}
     class:ending
     class:returning
     bind:offsetWidth={pillWidth}
@@ -789,13 +815,15 @@
   .done {
     --c: var(--green);
   }
-  .over {
+  .over,
+  .pill.interrupted {
     --c: var(--red);
   }
 
   /* Alert: the border lights in its color, the message unfolds, and (with
      motion) the pill beats twice. */
-  .pill.alerting::before {
+  .pill.alerting::before,
+  .pill.interrupted.glowing::before {
     border-color: var(--c);
     box-shadow:
       inset 0 1px 0 var(--edge-color),

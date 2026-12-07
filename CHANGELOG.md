@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - On Windows, another always-on-top window no longer covers the pill until it is clicked: when another window comes to the front, the pill goes back on top within a second, without taking the focus.
+- Pressing Esc in Claude Code, or rejecting a permission, now shows **Interrupted** at once, with a red glow for a few seconds, instead of leaving the pill working until the session goes inactive. Claude sends no hook then, so Pulse reads the transcript's last line by its shape only (who wrote it, what kind of blocks), never its text. If that format changes, the pill still settles after about a minute at the prompt.
 - The pill no longer vanishes or jumps for a frame when its card opens or closes, most visible in Ready and Done. The bar's window keeps one size, with room for the card above and below the pill, and shows only the pill or the open card: Windows no longer repaints it mid-resize. Clicks pass through the rest.
 - A pill dropped off the screen glides back in with a small bounce instead of jumping, and clicks into a snap point. Windows no longer pulls a pill dragged above the top back on its own.
 - A pill dropped with its card open in the other half of the screen: the card folds, the pill lands, and the card opens the other way if the pointer is still on the pill.
