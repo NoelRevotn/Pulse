@@ -295,6 +295,8 @@
     press = null
   }
   function move(e: MouseEvent) {
+    // Back with no button held: any drag is over (also when Rust saw none).
+    if (e.buttons === 0) dragging = false
     // Released outside the pill: no button held any more, so no drag.
     if (e.buttons !== 1) press = null
     if (press && Math.hypot(e.screenX - press.x, e.screenY - press.y) > 3) {
@@ -1103,6 +1105,7 @@
     transform: none;
   }
   .frame.dragging .hide {
+    visibility: hidden;
     opacity: 0;
     pointer-events: none;
     transform: translateY(-24px) scale(0.6);

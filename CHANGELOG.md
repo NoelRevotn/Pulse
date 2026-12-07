@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The pill now starts 48 px below the top of the screen, clear of browser tabs, instead of 8 px.
+- The pill now starts 48 px below the top of the screen, clear of browser tabs, instead of 8 px. A place saved by dragging is kept.
 - A pill dropped partly off the screen moves back inside, 8 px from the edge, and grows inward when it widens. By a screen edge, the card lines up with the pill's side instead of running off the screen.
 - The hide button under the pill hides while the pill is dragged.
 - The hide button under the pill can be clicked. It used to vanish under the pointer, because crossing the pill to reach it opened the card. Now only the pill opens the card, and the button sits in its own spot 14 px below the pill.
@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The pill can snap to 6 points: top and bottom, at the left, center and right, 48 px in from the screen's edges. While dragging near one, an outline of the pill shows there, and it lights up when letting go would snap the pill to it. Anywhere else the pill stays exactly where it is dropped.
+- The pill can snap to 6 points: top and bottom, at the left, center and right, 48 px in from the screen's edges. While dragging near one, an outline of the pill shows there, and it lights up when letting go would snap the pill to it. Anywhere else the pill stays exactly where it is dropped. Windows only for now; elsewhere the pill stays wherever it is dropped.
 - Next to the lower half of the screen, the card opens upward.
 - Details window, opened from the card's Details button (one at a time; reopening brings it forward on that session). Sessions on the left, each with its own identity color from its id, its folder, branch and status, in a scrolling list; the picked session on the right: context, 5-hour and 7-day limits, model and cost, session time, a scrolling timeline of its last 20 tools (newest first, with time and detail), the latest reply's token breakdown (cache read, cache written, input, in context, output), and buttons to show the transcript in its folder, copy the session id and open the project folder. Paths are looked up from the session in Rust, never taken from the page, and must be a local folder or file of the right kind. While Details is open the bar does not close by itself.
 - Alerts in the pill: when a session starts waiting for you, finishes a task, or its context or a usage limit crosses 85 %, the pill lights its border in the alert's color (amber, green, red), beats twice and says why for about 3 s ("in Pulse", "finished in 2m 14s", "Context 86% compacts soon"), with a short chord made on the spot (no audio files) that differs per event: rising, resolving or repeated. A value wobbling around 85 % alerts once (re-armed under 80 %). No sound while the bar is hidden; on macOS the webview may keep it silent (untested). Two softer sounds and silence are built in for Settings. Reduced motion: no beat.

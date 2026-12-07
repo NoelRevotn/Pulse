@@ -136,7 +136,8 @@ fn inside(cx: i32, y: i32, area: Area, width: i32, scale: f64) -> (i32, i32) {
     let pill_w = width - px(2.0 * FRAME_SIDE);
     let (top, edge) = (px(FRAME_TOP), px(EDGE));
     let lo = area.y + edge;
-    let hi = area.y + area.h - edge - px(PILL_HEIGHT);
+    // The whole window, hide button included, stays above the bottom edge.
+    let hi = area.y + area.h - px(PILL_HEIGHT + FRAME_BOTTOM);
     (
         within(cx, pill_w, area, scale),
         (y + top).clamp(lo, hi.max(lo)) - top,
@@ -190,9 +191,13 @@ pub fn card_up(window: WebviewWindow) -> bool {
     let (Ok(pos), Ok(Some(m))) = (window.outer_position(), window.current_monitor()) else {
         return false;
     };
-    let area = m.work_area();
-    pos.y < area.position.y + area.size.height as i32
-        && pos.y > area.position.y + area.size.height as i32 / 2
+    let (p, s) = (m.work_area().position, m.work_area().size);
+    lower_half(pos.y, p.y, s.height as i32)
+}
+
+/// `y` is in the lower half of a work area starting at `top`, `h` high.
+fn lower_half(y: i32, top: i32, h: i32) -> bool {
+    y > top + h / 2 && y < top + h
 }
 
 /// Open sessions, the one that most needs the user first.
@@ -254,8 +259,11 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let window = app.get_webview_window("main").ok_or("no main window")?;
     let pulse_dir = state::pulse_dir().ok_or("no home directory")?;
     place(&window, &pulse_dir)?;
-    // The snap points' placeholder: hidden until a drag comes near one.
-    ghost::create(app.handle())?;
+    // The snap points' placeholder: hidden until a drag comes near one. Only
+    // a nicety: without it the pill still snaps.
+    if CAN_SNAP {
+        let _ = ghost::create(app.handle());
+    }
     remember_place(&window, pulse_dir.join(PLACE_FILE));
     // Visibility first: it reads the fullscreen state before a waiting
     // session can ask to show the pill.
@@ -308,12 +316,20 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
         while let Ok(mut place) = rx.recv() {
             // Settled and released: a pause mid-drag is not a drop.
             loop {
-                while let Ok(newer) = rx.recv_timeout(SAVE_AFTER) {
-                    place = newer;
+                match rx.recv_timeout(SAVE_AFTER) {
+                    Ok(newer) => place = newer,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) if !mouse_held() => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                if !mouse_held() {
-                    break;
+            }
+            // Only where the drop itself is known (Windows): elsewhere a pause
+            // mid-drag would move the window under the user's hand.
+            if !CAN_SNAP {
+                if let Ok(bytes) = serde_json::to_vec_pretty(&place) {
+                    let _ = state::write_atomic(&file, &bytes);
                 }
+                continue;
             }
             ghost::hide(win.app_handle());
             let _ = win.emit_to("main", "dropped", ());
@@ -345,7 +361,9 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
                 return;
             }
             let width = w.outer_size().map_or(0, |s| s.width as i32);
-            show_ghost(&w, pos.x + width / 2, pos.y, width);
+            if CAN_SNAP {
+                show_ghost(&w, pos.x + width / 2, pos.y, width);
+            }
             let monitor = w.current_monitor().ok().flatten();
             let _ = tx.send(Place {
                 monitor: monitor.and_then(|m| m.name().cloned()),
@@ -387,6 +405,10 @@ fn show_ghost(window: &WebviewWindow, cx: i32, y: i32, width: i32) {
     }
 }
 
+/// Snapping and moving inside on drop need to know when the button is
+/// released, which only Windows tells here (`mouse_held`).
+const CAN_SNAP: bool = cfg!(windows);
+
 /// A mouse button is down (the drag is still going on).
 #[cfg(windows)]
 fn mouse_held() -> bool {
@@ -397,8 +419,8 @@ fn mouse_held() -> bool {
     // Physical buttons: left or right, so swapped buttons count too.
     unsafe { GetAsyncKeyState(0x01) < 0 || GetAsyncKeyState(0x02) < 0 }
 }
-/// shortcut: no button check off Windows, so a pause of `SAVE_AFTER` mid-drag
-/// counts as a drop there; add one (CGEventSource / X11) if that bites.
+/// shortcut: no button check off Windows, so no snapping there (`CAN_SNAP`);
+/// add one (CGEventSource / X11) to enable it.
 #[cfg(not(windows))]
 fn mouse_held() -> bool {
     false
@@ -527,7 +549,7 @@ mod tests {
         assert_eq!(inside(-40, -30, MAIN, 324, 1.0), (8 + 150, 8 - 4));
         assert_eq!(
             inside(1280, 1390, MAIN, 324, 1.0),
-            (1280, 1400 - 8 - 32 - 4)
+            (1280, 1400 - 32 - 34 - 4) // the hide button stays on screen too
         );
         // Already inside: unchanged. Left screen at 150 %.
         assert_eq!(inside(1280, 300, MAIN, 324, 1.0), (1280, 300));
@@ -548,6 +570,17 @@ mod tests {
         assert_eq!(frame_x(200, 300, 324, MAIN, 1.0), (200 - 162, 200));
         // A pill that grew past the edge comes back inside.
         assert_eq!(frame_x(2540, 300, 324, MAIN, 1.0).1, 2560 - 8 - 150);
+    }
+
+    #[test]
+    fn the_card_opens_upward_in_the_lower_half_of_its_own_screen() {
+        assert!(!lower_half(100, 0, 1400));
+        assert!(lower_half(900, 0, 1400));
+        // A screen below the primary one, and one above it.
+        assert!(!lower_half(1200, 1080, 1080));
+        assert!(lower_half(1700, 1080, 1080));
+        assert!(!lower_half(-1000, -1080, 1080));
+        assert!(lower_half(-300, -1080, 1080));
     }
 
     #[test]
