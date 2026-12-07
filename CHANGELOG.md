@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When the pill comes and goes, the figures (time, model, context, 5h) fade with the label instead of staying on screen while it shrinks into its rings.
 - With several tools running in parallel, the pill stays Running until the last one ends, instead of showing Thinking when the first one finishes.
 - A usage limit with no reset time is no longer kept for new sessions, where it could never expire.
 - Setting up a newer Pulse over a running one restarts the bar on the new version, instead of leaving the old one open until it closed.
