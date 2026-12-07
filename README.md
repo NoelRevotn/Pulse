@@ -45,7 +45,7 @@ It's built for developers who run one or more Claude Code sessions at a time and
 | **Live status.** Ready, Thinking, Running (with the tool's name), Waiting, Compacting, Done and Interrupted, with how long it has been working. | **Alerts that reach you.** When Claude needs permission or finishes, the pill glows and can play a short sound. |
 | **Hover card.** Context use, 5-hour and 7-day usage limits with their reset times, tokens, cache and cost. | **Several sessions.** The pill follows the one that needs you most; scroll over it to switch. **Details** lists them all with a tool timeline. |
 | **Out of your way.** Drag it anywhere; it snaps to six points along the top and bottom edges and remembers its place. Hide it with a shortcut; it hides for fullscreen apps too. | **Yours to tune.** Dark, light or system theme, four fonts, three text sizes, what the pill and card show, alert sounds. |
-| **Light.** About 25–40 MB of memory on Windows. Its hooks answer in ~13 ms and print nothing. | **Clean in, clean out.** Setup shows the exact change before writing; uninstall puts your settings back byte for byte. |
+| **Light.** About 25–40 MB of memory on Windows. Its hooks answer in about 13 ms and print nothing. | **Clean in, clean out.** Setup shows the exact change before writing; uninstall puts your settings back byte for byte. |
 
 ## What the pill shows
 
@@ -73,6 +73,7 @@ It's built for developers who run one or more Claude Code sessions at a time and
 | **Compacting…** | Claude is compacting the conversation's context. |
 | **Done** | The turn finished; the alert says how long it took. |
 | **Interrupted** | You pressed Esc or rejected a permission. |
+| **Ended** | The session closed. When none is left, the pill says so and closes itself. |
 
 ## Install
 
@@ -115,9 +116,9 @@ Start a new Claude Code session and the pill appears.
 The install scripts download with PowerShell or `curl`, so Windows and macOS don't block them. If you download the file from a browser instead:
 
 - **Windows SmartScreen:** "Windows protected your PC" → **More info** → **Run anyway**.
-- **macOS Gatekeeper:** right-click the app → **Open** → **Open**, or run `xattr -d com.apple.quarantine <file>`.
+- **macOS Gatekeeper:** run `xattr -d com.apple.quarantine <file>` on the downloaded file.
 
-Every release lists the SHA-256 of each file, and the builds come from this repository's source in CI.
+Each release includes a `SHA256SUMS` file; the install scripts refuse a download that doesn't match it.
 
 ## Using Pulse
 
@@ -183,13 +184,13 @@ It removes only what Pulse added and closes the bar. If `settings.json` wasn't c
 <details>
 <summary><b>Does it slow Claude Code down?</b></summary>
 
-No. Each hook is a short native process that answers in about 13 ms (median) and prints nothing. Claude Code doesn't wait for the bar.
+No. Each hook is a short native process that answers in about 13 ms (median, measured on a Windows desktop) and prints nothing. Claude Code doesn't wait for the bar.
 </details>
 
 <details>
 <summary><b>How much memory does it use?</b></summary>
 
-About 25–40 MB in Task Manager on Windows. Pulse asks WebView2 to give back memory it isn't using every minute. **Low-end mode** (Settings › Look › Performance) also turns off the graphics card for drawing.
+About 25–40 MB in Task Manager on Windows. Pulse asks WebView2 to give back memory it isn't using every minute. **Low-end mode** (Settings › Look › Performance, Windows) also turns off the graphics card for drawing.
 </details>
 
 <details>
@@ -212,7 +213,7 @@ Press **Ctrl+Alt+P**. It also brings back a pill left off-screen, for example af
 
 ## Development
 
-Requirements: [Rust](https://rustup.rs) 1.92+, [Node.js](https://nodejs.org) 20+, and on Windows the WebView2 runtime (preinstalled on Windows 11).
+Requirements: [Rust](https://rustup.rs) 1.92+, [Node.js](https://nodejs.org) 20.19+ or 22.12+, and on Windows the WebView2 runtime (preinstalled on Windows 11).
 
 ```sh
 npm install
