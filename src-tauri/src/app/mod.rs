@@ -271,10 +271,21 @@ pub fn get_settings() -> Settings {
 #[tauri::command]
 pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
     let settings = settings.checked();
-    if settings.shortcut != settings::current().shortcut {
+    let old = settings::current().shortcut;
+    let new_shortcut = settings.shortcut != old;
+    if new_shortcut {
         visibility::set_shortcut(&app, &settings.shortcut)?;
     }
-    let saved = settings::save(settings).map_err(|e| e.to_string())?;
+    let saved = match settings::save(settings) {
+        Ok(saved) => saved,
+        Err(e) => {
+            // Not saved: the old shortcut comes back, as the file still says.
+            if new_shortcut {
+                let _ = visibility::set_shortcut(&app, &old);
+            }
+            return Err(e.to_string());
+        }
+    };
     let _ = app.emit("settings", &saved);
     Ok(saved)
 }

@@ -134,9 +134,16 @@ fn shortcut(app: &AppHandle) {
     }
     // Taken by another app, or unreadable: the default; failing that, none.
     // The bar works without it.
-    let wanted = crate::settings::current().shortcut;
-    if set_shortcut(app, &wanted).is_err() {
-        let _ = set_shortcut(app, &crate::settings::default_shortcut());
+    let current = crate::settings::current();
+    if set_shortcut(app, &current.shortcut).is_err() {
+        // The saved one is unusable now: the default, and settings say so.
+        let default = crate::settings::default_shortcut();
+        if set_shortcut(app, &default).is_ok() && default != current.shortcut {
+            let _ = crate::settings::save(crate::settings::Settings {
+                shortcut: default,
+                ..current
+            });
+        }
     }
 }
 

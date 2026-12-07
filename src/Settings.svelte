@@ -38,16 +38,18 @@
     ctx: [settings.ctx_warn, settings.ctx_high],
     limit: [settings.limit_warn, settings.limit_high],
   })
+  let pairError: Pair | null = $state(null)
+  // Saved values (here or from elsewhere) replace what was typed.
   $effect(() => {
     draft = {
       ctx: [settings.ctx_warn, settings.ctx_high],
       limit: [settings.limit_warn, settings.limit_high],
     }
+    pairError = null
   })
-  let pairError: Pair | null = $state(null)
   function saveThresholds(p: Pair) {
     const [warn, high] = draft[p].map(Number)
-    if (!(warn >= 1 && high <= 100 && warn < high)) {
+    if (!(Number.isInteger(warn) && Number.isInteger(high) && warn >= 1 && high <= 100 && warn < high)) {
       pairError = p
       return
     }
@@ -112,7 +114,7 @@
       <i style:width="{Math.max(0, Math.min(high, 100) - warn)}%" style:background="#f2b544"></i>
       <i style:width="{Math.max(0, 100 - high)}%" style:background="#f2665c"></i>
     </div>
-    {#if pairError === p}<span class="bad-text">Amber must be below red.</span>{/if}
+    {#if pairError === p}<span class="bad-text">Whole numbers, amber below red.</span>{/if}
   </div>
 {/snippet}
 
@@ -286,7 +288,13 @@
     <span class="K">Shortcut</span>
     <div class="row">
       <div><div class="t">Show / hide</div><div class="d">Click, then press the new keys. Esc cancels.</div></div>
-      <button class="key mono" class:capturing onclick={() => (capturing = !capturing)} aria-label="Change the shortcut">
+      <button
+        class="key mono"
+        class:capturing
+        onclick={() => (capturing = !capturing)}
+        onblur={() => (capturing = false)}
+        aria-label="Change the shortcut"
+      >
         {capturing ? 'Press keys…' : shortcutLabel(settings.shortcut)}
       </button>
     </div>

@@ -90,7 +90,11 @@
     const unlistenSettings = listen('details-settings', () => (page = 'settings'))
     const unlisten = listen<Session[]>('sessions', (e) => (sessions = e.payload))
     unlisten.then(() => invoke<Session[]>('sessions')).then((s) => (sessions = s))
-    const unlistenSelect = listen<string>('details-select', (e) => (picked = e.payload))
+    // The card's Details button: that session, even if settings were open.
+    const unlistenSelect = listen<string>('details-select', (e) => {
+      picked = e.payload
+      page = 'sessions'
+    })
     const tick = setInterval(() => (now = Date.now()), 1000)
     return () => {
       unlisten.then((f) => f())
@@ -142,10 +146,31 @@
     <div class="view settings" class:away={page !== 'settings'} inert={page !== 'settings'}>
       <div class="navhead"><button class="back" onclick={() => (page = 'sessions')}>‹ Sessions</button></div>
       <span class="K sk">Settings</span>
-      <div class="items" role="tablist" aria-label="Settings" aria-orientation="vertical">
+      <div
+        class="items"
+        role="tablist"
+        aria-label="Settings"
+        aria-orientation="vertical"
+        tabindex="-1"
+        onkeydown={(e) => {
+          const by = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
+          if (!by) return
+          e.preventDefault()
+          section = SECTIONS[(sectionIndex + by + SECTIONS.length) % SECTIONS.length][0]
+          requestAnimationFrame(() => document.querySelector<HTMLElement>('.ni[aria-selected="true"]')?.focus())
+        }}
+      >
         <span class="ind" style:transform="translateY({sectionIndex * 36}px)" aria-hidden="true"></span>
         {#each SECTIONS as [v, text] (v)}
-          <button class="ni" role="tab" aria-selected={section === v} onclick={() => (section = v)}>{text}</button>
+          <button
+            class="ni"
+            role="tab"
+            id="tab-{v}"
+            aria-selected={section === v}
+            aria-controls="settings-panel"
+            tabindex={section === v ? 0 : -1}
+            onclick={() => (section = v)}>{text}</button
+          >
         {/each}
       </div>
       <div class="brand">
@@ -162,7 +187,9 @@
 
   {#if page === 'settings'}
     {#key section}
-      <section class="det set" role="tabpanel" in:fly={enter}><Settings {section} /></section>
+      <div class="det set" id="settings-panel" role="tabpanel" aria-labelledby="tab-{section}" in:fly={enter}>
+        <Settings {section} />
+      </div>
     {/key}
   {:else if selected}
     {@const s = selected}

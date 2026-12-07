@@ -47,6 +47,11 @@
    *  under it, so a value wobbling around the line alerts once. Limits are
    *  account-wide. */
   const armed = new Map<string, boolean>()
+  // A new red line: start over, so moving it below a value is not a crossing.
+  $effect(() => {
+    void [settings.ctx_high, settings.limit_high]
+    armed.clear()
+  })
 
   /** Takes a new session list and raises the most important alert in it. */
   function update(list: Session[]) {

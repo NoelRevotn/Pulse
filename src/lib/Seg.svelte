@@ -16,10 +16,27 @@
   })
 </script>
 
-<div class="seg" role="radiogroup" aria-label={label} bind:this={box}>
+<!-- Arrow keys move the choice, as in a radio group; only the picked one is a tab stop. -->
+<div
+  class="seg"
+  role="radiogroup"
+  aria-label={label}
+  tabindex="-1"
+  bind:this={box}
+  onkeydown={(e) => {
+    const by = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0
+    if (!by) return
+    e.preventDefault()
+    const i = options.findIndex(([v]) => v === value)
+    onpick(options[(i + by + options.length) % options.length][0])
+    requestAnimationFrame(() => box?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus())
+  }}
+>
   <span class="hl" style:transform="translateX({hl.x}px)" style:width="{hl.w}px" class:ready={hl.w > 0}></span>
   {#each options as [v, text] (v)}
-    <button role="radio" aria-checked={v === value} onclick={() => onpick(v)}>{text}</button>
+    <button role="radio" aria-checked={v === value} tabindex={v === value ? 0 : -1} onclick={() => onpick(v)}
+      >{text}</button
+    >
   {/each}
 </div>
 
