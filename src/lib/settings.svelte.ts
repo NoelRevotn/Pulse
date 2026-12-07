@@ -5,7 +5,7 @@ import { listen } from '@tauri-apps/api/event'
 
 export type Sound = 'chord' | 'soft' | 'low' | 'off'
 export type Settings = {
-  theme: 'dark' | 'system'
+  theme: 'dark' | 'light' | 'system'
   font: 'inter' | 'geist' | 'plex' | 'system'
   cost: 'limit_pct' | 'usd' | 'hidden'
   text_size: 'small' | 'normal' | 'large'
