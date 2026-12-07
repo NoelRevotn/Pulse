@@ -45,6 +45,8 @@ const LEAVE_ANIMATION: Duration = Duration::from_millis(650);
 /// Moves before this time (Unix ms) are Pulse's own, not a drag: not saved,
 /// so the pill only sticks to a place the user chose.
 static OWN_MOVE_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// When a move last came with a mouse button held (ms).
+static LAST_HELD_MOVE: AtomicU64 = AtomicU64::new(0);
 /// How the window sits around the pill, as `fit` last left it.
 static FRAME: Mutex<Frame> = Mutex::new(Frame {
     shift: 0,
@@ -95,7 +97,8 @@ impl Frame {
 
 /// The collapsed window's height: the pill and its frame.
 fn collapsed_h(scale: f64) -> i32 {
-    ((FRAME_TOP + PILL_HEIGHT + FRAME_BOTTOM) * scale).round() as i32
+    // ceil, as `fit` sizes the window.
+    ((FRAME_TOP + PILL_HEIGHT + FRAME_BOTTOM) * scale).ceil() as i32
 }
 
 /// Moves the window, marking the move as Pulse's own.
@@ -416,10 +419,15 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
             if state::now_ms() < OWN_MOVE_UNTIL.load(Ordering::Relaxed) {
                 return;
             }
-            // Moved with no button held: Windows itself, which on release pulls
-            // a window back below the top edge (an upward card dragged up). The
-            // drop puts it back where the user left it.
-            if CAN_SNAP && !mouse_held() {
+            // Moved with no button held right after a mouse drag: Windows
+            // itself, which on release pulls a window back below the top edge
+            // (an upward card dragged up). The drop puts it back where the
+            // user left it. Touch, pen and keyboard moves hold no button and
+            // still count.
+            let now = state::now_ms();
+            if CAN_SNAP && mouse_held() {
+                LAST_HELD_MOVE.store(now, Ordering::Relaxed);
+            } else if CAN_SNAP && now < LAST_HELD_MOVE.load(Ordering::Relaxed) + 1000 {
                 return;
             }
             let (Ok(size), Ok(scale)) = (w.outer_size(), w.scale_factor()) else {
