@@ -3,7 +3,7 @@
   import { listen } from '@tauri-apps/api/event'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { onMount } from 'svelte'
-  import { ZOOM, followSettings, settings, shortcutLabel } from './lib/settings.svelte'
+  import { ZOOM, followSettings, loaded, settings, shortcutLabel } from './lib/settings.svelte'
   import { chime, type AlertKind } from './lib/sound'
   import {
     LABELS,
@@ -97,6 +97,9 @@
     }
     check('5h', '5h limit', highest((s) => s.limits?.five_h), 'is almost used', settings.limit_high)
     check('7d', '7d limit', highest((s) => s.limits?.seven_d), 'is almost used', settings.limit_high)
+    // The last session just went: "All sessions ended".
+    if (hadSessions && sessions.length && !list.length && !leaving && settings.presence_sound)
+      chime(settings.sound, 'ended')
     for (const id of seen.keys())
       if (!list.some((s) => s.session_id === id)) {
         seen.delete(id)
@@ -276,7 +279,18 @@
       .then(update)
       // Two frames: the pill is laid out and the window has painted once.
       // Even if the snapshot failed, so the pill never stays invisible.
-      .finally(() => requestAnimationFrame(() => requestAnimationFrame(() => (entered = true))))
+      .finally(() =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            entered = true
+            // Only at launch, not when shown again; a launch alert has its own sound.
+            // After the user's settings, so Off is never overridden by the defaults.
+            loaded.then(() => {
+              if (settings.presence_sound && !alert && !leaving) chime(settings.sound, 'open')
+            })
+          }),
+        ),
+      )
     const unlistenClose = listen('closing', () => {
       leaving = true
       alert = null

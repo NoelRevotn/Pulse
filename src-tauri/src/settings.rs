@@ -20,6 +20,8 @@ pub struct Settings {
     pub card_unfold: CardUnfold,
     pub alerts: Alerts,
     pub sound: Sound,
+    /// A sound when the bar opens and when the last session ends.
+    pub presence_sound: bool,
     /// Context %: amber from `ctx_warn`, red and an alert from `ctx_high`.
     pub ctx_warn: u8,
     pub ctx_high: u8,
@@ -135,6 +137,7 @@ impl Default for Settings {
             card_unfold: CardUnfold::default(),
             alerts: Alerts::default(),
             sound: Sound::default(),
+            presence_sound: true,
             ctx_warn: 60,
             ctx_high: 85,
             limit_warn: 70,
@@ -248,10 +251,12 @@ mod tests {
     #[test]
     fn a_wrong_value_takes_its_default_and_keeps_the_rest() {
         let s = Settings::from_json(
-            br#"{"cost": "usd", "sound": "loud", "ctx_warn": "x", "close_after_s": 30, "other": 1}"#,
+            br#"{"cost": "usd", "sound": "loud", "presence_sound": "x", "ctx_warn": "x", "close_after_s": 30, "other": 1}"#,
         );
         assert_eq!(s.cost, CostMode::Usd);
         assert_eq!(s.sound, Sound::Chord);
+        assert!(s.presence_sound);
+        assert!(!Settings::from_json(br#"{"presence_sound": false}"#).presence_sound);
         assert_eq!(s.ctx_warn, 60);
         assert_eq!(s.close_after_s, 30);
         // Part of the alerts: the rest keep their defaults.

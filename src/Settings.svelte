@@ -272,6 +272,12 @@
         >
       </div>
     </div>
+    <div class="row">
+      <div><div class="t">Open and close</div><div class="d">When Pulse appears and when all sessions end.</div></div>
+      {@render sw(settings.presence_sound, 'Sound when Pulse opens and when all sessions end', () =>
+        set({ presence_sound: !settings.presence_sound }).then(() => settings.presence_sound && chime(settings.sound, 'open')),
+      )}
+    </div>
   </div>
   <div class="group" data-g="Thresholds">
     <div class="gh"><span class="K">Thresholds</span><span class="gd">Amber from · red and alert from.</span></div>
