@@ -4,12 +4,16 @@ import '@fontsource/inter/latin-500.css'
 import '@fontsource/inter/latin-600.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
 
-// One page, two windows: the bar, or Details (?view=details). Loaded apart,
+// One page, three windows: the bar, Details (?view=details) and the snap
+// point placeholder (?view=ghost). Loaded apart,
 // so each window gets only its own global styles.
+const name = new URLSearchParams(location.search).get('view')
 const view =
-  new URLSearchParams(location.search).get('view') === 'details'
+  name === 'details'
     ? import('./Details.svelte')
-    : import('./App.svelte')
+    : name === 'ghost'
+      ? import('./Ghost.svelte')
+      : import('./App.svelte')
 
 export default view.then(({ default: View }) =>
   mount(View, { target: document.getElementById('app')! }),
