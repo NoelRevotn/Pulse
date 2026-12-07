@@ -11,7 +11,8 @@ pub mod visibility;
 use crate::state::{self, Shown};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{
@@ -44,9 +45,58 @@ const LEAVE_ANIMATION: Duration = Duration::from_millis(650);
 /// Moves before this time (Unix ms) are Pulse's own, not a drag: not saved,
 /// so the pill only sticks to a place the user chose.
 static OWN_MOVE_UNTIL: AtomicU64 = AtomicU64::new(0);
-/// How far the window's center is from the pill's (physical px): non-zero
-/// while an open card is shifted to stay on screen next to an edge.
-static SHIFT: AtomicI32 = AtomicI32::new(0);
+/// How the window sits around the pill, as `fit` last left it.
+static FRAME: Mutex<Frame> = Mutex::new(Frame {
+    shift: 0,
+    up: false,
+    pill_w: 0,
+});
+
+/// The window around the pill (physical px).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Frame {
+    /// The window's center minus the pill's: non-zero while an open card is
+    /// shifted to stay on screen next to an edge.
+    shift: i32,
+    /// The card opens upward: the window keeps the pill at its bottom.
+    up: bool,
+    /// The pill's width; 0 before the first `fit`.
+    pill_w: i32,
+}
+
+impl Frame {
+    fn now() -> Frame {
+        *FRAME.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The pill's width, or the collapsed window's minus its frame.
+    fn pill(&self, win_w: i32, scale: f64) -> i32 {
+        if self.pill_w > 0 {
+            self.pill_w
+        } else {
+            win_w - (2.0 * FRAME_SIDE * scale).round() as i32
+        }
+    }
+
+    /// Where the pill is, as the collapsed window's top center (`Place`),
+    /// from a window at `(x, y)` that is `(w, h)` big: with the card open
+    /// too, so a drag by the card is saved and snapped like one by the pill.
+    fn place(&self, (x, y): (i32, i32), (w, h): (i32, i32), scale: f64) -> (i32, i32) {
+        let rise = if self.up { h - collapsed_h(scale) } else { 0 };
+        (x + w / 2 - self.shift, y + rise)
+    }
+
+    /// The inverse: where a window `(w, h)` big goes for the pill at `place`.
+    fn window(&self, (cx, y): (i32, i32), (w, h): (i32, i32), scale: f64) -> (i32, i32) {
+        let rise = if self.up { h - collapsed_h(scale) } else { 0 };
+        (cx + self.shift - w / 2, y - rise)
+    }
+}
+
+/// The collapsed window's height: the pill and its frame.
+fn collapsed_h(scale: f64) -> i32 {
+    ((FRAME_TOP + PILL_HEIGHT + FRAME_BOTTOM) * scale).round() as i32
+}
 
 /// Moves the window, marking the move as Pulse's own.
 fn move_to(window: &WebviewWindow, x: i32, y: i32) -> tauri::Result<()> {
@@ -99,10 +149,10 @@ fn initial_place(
     }
 }
 
-/// The snap point nearest to a dropped window (`cx`, `y`: its top center),
-/// if within `SNAP_RADIUS`. `width` is the window's.
-fn snap(cx: i32, y: i32, area: Area, width: i32, scale: f64) -> Option<(i32, i32)> {
-    nearest(cx, y, area, width, scale)
+/// The snap point nearest to a dropped pill (`cx`, `y`: its `Place`), if
+/// within `SNAP_RADIUS`. `pill_w` is the pill's width.
+fn snap(cx: i32, y: i32, area: Area, pill_w: i32, scale: f64) -> Option<(i32, i32)> {
+    nearest(cx, y, area, pill_w, scale)
         .filter(|(_, d)| *d <= SNAP_RADIUS * scale)
         .map(|(p, _)| p)
 }
@@ -110,9 +160,8 @@ fn snap(cx: i32, y: i32, area: Area, width: i32, scale: f64) -> Option<(i32, i32
 /// The nearest snap point and its distance: the pill's top center 48 px in
 /// from the top or bottom edge, at the left, center or right (as the
 /// window's top center, like `cx`, `y`).
-fn nearest(cx: i32, y: i32, area: Area, width: i32, scale: f64) -> Option<((i32, i32), f64)> {
+fn nearest(cx: i32, y: i32, area: Area, pill_w: i32, scale: f64) -> Option<((i32, i32), f64)> {
     let px = |v: f64| (v * scale).round() as i32;
-    let pill_w = width - px(2.0 * FRAME_SIDE);
     let m = px(PILL_MARGIN);
     let xs = [
         area.x + m + pill_w / 2,
@@ -129,11 +178,10 @@ fn nearest(cx: i32, y: i32, area: Area, width: i32, scale: f64) -> Option<((i32,
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// A dropped window moved so that its pill is whole on the screen, `EDGE`
-/// inside the work area. `cx`, `y`: the window's top center.
-fn inside(cx: i32, y: i32, area: Area, width: i32, scale: f64) -> (i32, i32) {
+/// A dropped pill moved so that it is whole on the screen, `EDGE` inside
+/// the work area. `cx`, `y`: its `Place`.
+fn inside(cx: i32, y: i32, area: Area, pill_w: i32, scale: f64) -> (i32, i32) {
     let px = |v: f64| (v * scale).round() as i32;
-    let pill_w = width - px(2.0 * FRAME_SIDE);
     let (top, edge) = (px(FRAME_TOP), px(EDGE));
     let lo = area.y + edge;
     // The whole window, hide button included, stays above the bottom edge.
@@ -230,24 +278,33 @@ pub fn fit(
         (width * scale).ceil() as u32,
         (height * scale).ceil() as u32,
     );
-    if new == size {
-        return Ok(f64::from(SHIFT.load(Ordering::Relaxed)) / scale);
-    }
-    let pill_cx = pos.x + size.width as i32 / 2 - SHIFT.load(Ordering::Relaxed);
+    // Run on every resize and after every drop, so an open card dropped by
+    // an edge lines up again.
+    let mut frame = FRAME.lock().unwrap_or_else(|e| e.into_inner());
+    let pill_cx = pos.x + size.width as i32 / 2 - frame.shift;
     let y = if up {
         pos.y + size.height as i32 - new.height as i32
     } else {
         pos.y
     };
-    let win_w = new.width as i32;
+    let (win_w, pill_w) = (new.width as i32, (pill * scale).round() as i32);
     let (x, pill_cx) = match work_area(&window) {
-        Some((area, s)) => frame_x(pill_cx, (pill * scale).round() as i32, win_w, area, s),
+        Some((area, s)) => frame_x(pill_cx, pill_w, win_w, area, s),
         None => (pill_cx - win_w / 2, pill_cx),
     };
-    let shift = x + win_w / 2 - pill_cx;
-    SHIFT.store(shift, Ordering::Relaxed);
-    window.set_size(new).map_err(|e| e.to_string())?;
-    move_to(&window, x, y).map_err(|e| e.to_string())?;
+    *frame = Frame {
+        shift: x + win_w / 2 - pill_cx,
+        up,
+        pill_w,
+    };
+    let shift = frame.shift;
+    drop(frame);
+    if new != size {
+        window.set_size(new).map_err(|e| e.to_string())?;
+    }
+    if (x, y) != (pos.x, pos.y) {
+        move_to(&window, x, y).map_err(|e| e.to_string())?;
+    }
     Ok(f64::from(shift) / scale)
 }
 
@@ -332,17 +389,22 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
                 continue;
             }
             ghost::hide(win.app_handle());
-            let _ = win.emit_to("main", "dropped", ());
             // A snap point near, or else whole on the screen.
             if let (Some((area, scale)), Ok(size)) = (work_area(&win), win.outer_size()) {
-                let width = size.width as i32;
-                let (cx, y) = snap(place.cx, place.y, area, width, scale)
-                    .unwrap_or_else(|| inside(place.cx, place.y, area, width, scale));
-                if (cx, y) != (place.cx, place.y) && move_to(&win, cx - width / 2, y).is_ok() {
+                let frame = Frame::now();
+                let size = (size.width as i32, size.height as i32);
+                let pill_w = frame.pill(size.0, scale);
+                let (cx, y) = snap(place.cx, place.y, area, pill_w, scale)
+                    .unwrap_or_else(|| inside(place.cx, place.y, area, pill_w, scale));
+                let (x, wy) = frame.window((cx, y), size, scale);
+                let at = win.outer_position().ok().map(|p| (p.x, p.y));
+                if at == Some((x, wy)) || move_to(&win, x, wy).is_ok() {
                     place.cx = cx;
                     place.y = y;
                 }
             }
+            // After the move: the page fits again (an open card by an edge).
+            let _ = win.emit_to("main", "dropped", ());
             if let Ok(bytes) = serde_json::to_vec_pretty(&place) {
                 let _ = state::write_atomic(&file, &bytes);
             }
@@ -354,46 +416,42 @@ fn remember_place(window: &WebviewWindow, file: PathBuf) {
             if state::now_ms() < OWN_MOVE_UNTIL.load(Ordering::Relaxed) {
                 return;
             }
-            // shortcut: a drag with the card open is not saved (the window's
-            // top is not the pill's when the card opens upward); save it from
-            // the page if people drag by the card.
-            if !collapsed(&w) {
+            // Moved with no button held: Windows itself, which on release pulls
+            // a window back below the top edge (an upward card dragged up). The
+            // drop puts it back where the user left it.
+            if CAN_SNAP && !mouse_held() {
                 return;
             }
-            let width = w.outer_size().map_or(0, |s| s.width as i32);
+            let (Ok(size), Ok(scale)) = (w.outer_size(), w.scale_factor()) else {
+                return;
+            };
+            // The pill's place, also when dragged by the open card.
+            let frame = Frame::now();
+            let size = (size.width as i32, size.height as i32);
+            let (cx, y) = frame.place((pos.x, pos.y), size, scale);
             if CAN_SNAP {
-                show_ghost(&w, pos.x + width / 2, pos.y, width);
+                show_ghost(&w, cx, y, frame.pill(size.0, scale));
             }
             let monitor = w.current_monitor().ok().flatten();
             let _ = tx.send(Place {
                 monitor: monitor.and_then(|m| m.name().cloned()),
-                cx: pos.x + width / 2,
-                y: pos.y,
+                cx,
+                y,
             });
         }
     });
 }
 
-/// The window is just the pill and its frame (no card).
-fn collapsed(window: &WebviewWindow) -> bool {
-    let (Ok(size), Ok(scale)) = (window.outer_size(), window.scale_factor()) else {
-        return false;
-    };
-    let height = (FRAME_TOP + PILL_HEIGHT + FRAME_BOTTOM) * scale;
-    f64::from(size.height) <= height.ceil() + 1.0
-}
-
 /// While dragging: the nearest snap point's placeholder, if close enough;
 /// lit when a drop would snap to it.
-fn show_ghost(window: &WebviewWindow, cx: i32, y: i32, width: i32) {
+fn show_ghost(window: &WebviewWindow, cx: i32, y: i32, pill_w: i32) {
     let app = window.app_handle();
     let Some((area, scale)) = work_area(window) else {
         return ghost::hide(app);
     };
-    match nearest(cx, y, area, width, scale) {
+    match nearest(cx, y, area, pill_w, scale) {
         Some(((sx, sy), d)) if d <= GHOST_RADIUS * scale => {
             let px = |v: f64| (v * scale).round() as i32;
-            let pill_w = width - px(2.0 * FRAME_SIDE);
             ghost::show(
                 app,
                 (sx - pill_w / 2, sy + px(FRAME_TOP)),
@@ -543,17 +601,17 @@ mod tests {
 
     #[test]
     fn the_pill_stays_whole_on_the_screen() {
-        // 324 px window, 300 px pill; dropped half off the right edge.
-        assert_eq!(inside(2560, 300, MAIN, 324, 1.0), (2560 - 8 - 150, 300));
+        // A 300 px pill dropped half off the right edge.
+        assert_eq!(inside(2560, 300, MAIN, 300, 1.0), (2560 - 8 - 150, 300));
         // Off the left, above the top and below the bottom.
-        assert_eq!(inside(-40, -30, MAIN, 324, 1.0), (8 + 150, 8 - 4));
+        assert_eq!(inside(-40, -30, MAIN, 300, 1.0), (8 + 150, 8 - 4));
         assert_eq!(
-            inside(1280, 1390, MAIN, 324, 1.0),
+            inside(1280, 1390, MAIN, 300, 1.0),
             (1280, 1400 - 32 - 34 - 4) // the hide button stays on screen too
         );
         // Already inside: unchanged. Left screen at 150 %.
-        assert_eq!(inside(1280, 300, MAIN, 324, 1.0), (1280, 300));
-        assert_eq!(inside(-1900, 300, LEFT, 486, 1.5), (-1920 + 12 + 225, 300));
+        assert_eq!(inside(1280, 300, MAIN, 300, 1.0), (1280, 300));
+        assert_eq!(inside(-1900, 300, LEFT, 450, 1.5), (-1920 + 12 + 225, 300));
     }
 
     #[test]
@@ -573,6 +631,41 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_by_the_open_card_is_the_pill_s_place() {
+        let collapsed = (324, collapsed_h(1.0));
+        let card = (424, 300);
+        // Collapsed, or the card open downward: the window's top center.
+        let down = Frame {
+            shift: 0,
+            up: false,
+            pill_w: 300,
+        };
+        assert_eq!(down.place((1000, 200), collapsed, 1.0), (1162, 200));
+        assert_eq!(down.place((1000, 200), card, 1.0), (1212, 200));
+        // Upward: the pill sits at the bottom; by the right edge: shifted.
+        let up = Frame {
+            shift: -50,
+            up: true,
+            pill_w: 300,
+        };
+        let place = up.place((1000, 600), card, 1.0);
+        assert_eq!(place, (1262, 600 + 300 - 70));
+        // The inverse puts the window back where it was.
+        assert_eq!(up.window(place, card, 1.0), (1000, 600));
+        assert_eq!(down.window((1212, 200), card, 1.0), (1000, 200));
+        // Before the first fit: the pill is the collapsed window minus its frame.
+        assert_eq!(
+            Frame {
+                shift: 0,
+                up: false,
+                pill_w: 0
+            }
+            .pill(324, 1.0),
+            300
+        );
+    }
+
+    #[test]
     fn the_card_opens_upward_in_the_lower_half_of_its_own_screen() {
         assert!(!lower_half(100, 0, 1400));
         assert!(lower_half(900, 0, 1400));
@@ -585,24 +678,24 @@ mod tests {
 
     #[test]
     fn a_drop_snaps_only_right_by_a_point() {
-        // A 324 px window: a 300 px pill. Top right point: pill right edge 48
+        // A 300 px pill. Top right point: pill right edge 48
         // px in, so its top center is at 2560 - 48 - 150, window top at 44.
         let top_right = (2560 - 48 - 150, 44);
-        assert_eq!(snap(2362, 44, MAIN, 324, 1.0), Some(top_right));
+        assert_eq!(snap(2362, 44, MAIN, 300, 1.0), Some(top_right));
         // Within 32 px snaps; 33 px away stays put.
-        assert_eq!(snap(2362 - 32, 44, MAIN, 324, 1.0), Some(top_right));
-        assert_eq!(snap(2362 - 33, 44, MAIN, 324, 1.0), None);
-        assert_eq!(snap(2362 - 20, 44 + 20, MAIN, 324, 1.0), Some(top_right));
+        assert_eq!(snap(2362 - 32, 44, MAIN, 300, 1.0), Some(top_right));
+        assert_eq!(snap(2362 - 33, 44, MAIN, 300, 1.0), None);
+        assert_eq!(snap(2362 - 20, 44 + 20, MAIN, 300, 1.0), Some(top_right));
         // Bottom center: pill bottom 48 px above the work area's bottom.
         assert_eq!(
-            snap(1270, 1300, MAIN, 324, 1.0),
+            snap(1270, 1300, MAIN, 300, 1.0),
             Some((1280, 1400 - 48 - 32 - 4))
         );
         // The middle of the screen has no point.
-        assert_eq!(snap(1280, 700, MAIN, 324, 1.0), None);
+        assert_eq!(snap(1280, 700, MAIN, 300, 1.0), None);
         // A screen left of the primary one, at 150 %.
-        let pill = (324.0 * 1.5) as i32;
-        let left_top = (-1920 + 72 + (pill - 36) / 2, 66);
+        let pill = 450;
+        let left_top = (-1920 + 72 + pill / 2, 66);
         assert_eq!(snap(left_top.0 + 40, 66, LEFT, pill, 1.5), Some(left_top));
         assert_eq!(snap(left_top.0 + 49, 66, LEFT, pill, 1.5), None);
     }

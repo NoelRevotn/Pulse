@@ -325,8 +325,6 @@
       leaving = true
       alert = null
     })
-    // The drag ended (Rust sees the button released): the hide button may show again.
-    const unlistenDrop = listen('dropped', () => (dragging = false))
     const unlistenShow = listen('showing', () => {
       leaving = false
       entered = false
@@ -334,7 +332,7 @@
     })
     const tick = setInterval(() => (now = Date.now()), 1000)
     // The window is as big as the pill, so it never covers anything else.
-    const fit = new ResizeObserver(() => {
+    const refit = () => {
       const r = frame.getBoundingClientRect()
       invoke<number>('fit', {
         width: Math.ceil(r.width),
@@ -342,8 +340,15 @@
         up: cardUp,
         pill: pillWidth,
       }).then((s) => (shift = s))
-    })
+    }
+    const fit = new ResizeObserver(refit)
     fit.observe(frame)
+    // The drag ended (Rust sees the button released): the hide button may show
+    // again, and an open card dropped by an edge lines up again.
+    const unlistenDrop = listen('dropped', () => {
+      dragging = false
+      refit()
+    })
     return () => {
       unlisten.then((f) => f())
       unlistenClose.then((f) => f())
