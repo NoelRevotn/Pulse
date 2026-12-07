@@ -78,6 +78,11 @@
     armed.clear()
   })
 
+  /** A session the user just cut short: its pill glows red a moment (no message or sound). */
+  const CUT_MS = 3000
+  let cutId: string | null = $state(null)
+  let cutTimer: ReturnType<typeof setTimeout> | undefined
+
   /** Takes a new session list and raises the most important alert in it. */
   function update(list: Session[]) {
     let next: Omit<Alert, 'id'> | null = null
@@ -105,7 +110,12 @@
         raise({ kind: 'waiting', label: LABELS.waiting, msg: where ? `in ${where}` : 'Claude needs you' })
       if (!before) continue
       check(`ctx:${s.session_id}`, 'Context', s.ctx_pct, 'compacts soon', settings.ctx_high)
-      // Cut short by the user: they know, no "finished".
+      // Cut short by the user: they know, no "finished"; a red glow says it took.
+      if (s.status === 'done' && WORKING.includes(before.status) && s.status_detail === INTERRUPTED) {
+        clearTimeout(cutTimer)
+        cutId = s.session_id
+        cutTimer = setTimeout(() => (cutId = null), CUT_MS)
+      }
       if (s.status === 'done' && WORKING.includes(before.status) && s.status_detail !== INTERRUPTED)
         raise({
           kind: 'done',
@@ -457,6 +467,7 @@
     class:leaving
     class:open
     class:alerting={alert != null && !ending}
+    class:interrupted={!alert && top != null && top.session_id === cutId}
     class:ending
     class:returning
     bind:offsetWidth={pillWidth}
@@ -786,13 +797,15 @@
   .done {
     --c: var(--green);
   }
-  .over {
+  .over,
+  .pill.interrupted {
     --c: var(--red);
   }
 
   /* Alert: the border lights in its color, the message unfolds, and (with
      motion) the pill beats twice. */
-  .pill.alerting::before {
+  .pill.alerting::before,
+  .pill.interrupted::before {
     border-color: var(--c);
     box-shadow:
       inset 0 1px 0 var(--edge-color),
