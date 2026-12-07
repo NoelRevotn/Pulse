@@ -31,6 +31,12 @@
   /** The fold back, then the window shrinks to the pill. */
   const FOLD_MS = 320
   const CARD_MIN_WIDTH = 400
+  // The window is a canvas with room for the card above and below the pill,
+  // cut to what shows (`canvas` in src-tauri/src/app/mod.rs). Enough for any
+  // pill and card it usually holds, so it never needs to grow (logical px at
+  // normal text size).
+  const CANVAS_MIN_WIDTH = 780
+  const CARD_ROOM = 400
   // Alerts (chosen in alerts-options.html and alert-sounds.html): the pill
   // beats and says why; which ones and their sound come from settings.
   const ALERT_MS = 2800
@@ -183,6 +189,8 @@
   /** How far the window's center is from the pill's: an open card by a screen
    *  edge is shifted to stay on it, and the pill is moved back by this. */
   let shift = $state(0)
+  /** From the canvas's top to the pill's frame: the room for an upward card. */
+  let room = $state(0)
   /** The OS is moving the window: no hide button under the pill. */
   let dragging = $state(false)
   let pillWidth = $state(0)
@@ -211,7 +219,7 @@
           if (!hovering || open) return // left while asking
           cardUp = u
           open = true
-          requestAnimationFrame(() => requestAnimationFrame(() => (unfolded = open)))
+          unfold()
         })
     }, OPEN_AFTER_MS)
   }
@@ -287,6 +295,65 @@
     }
   }
 
+  /** Tells the window the room the card needs and the part that shows: the
+   *  pill and its frame, and the open card with room for its shadow. */
+  function refit() {
+    // Before mount (the effect's first run): the frame comes with onMount's call.
+    if (!frame) return Promise.resolve()
+    const z = ZOOM[settings.text_size]
+    const ch = Math.max(CARD_ROOM * z, cardHeight)
+    const f = frame.getBoundingClientRect()
+    let [l, t, r, b] = [f.left, f.top, f.right, f.bottom]
+    const card = open && frame.querySelector('.card')?.getBoundingClientRect()
+    if (card) [l, t, r, b] = [Math.min(l, card.left - 22), Math.min(t, card.top - 16), Math.max(r, card.right + 22), Math.max(b, card.bottom + 16)]
+    return invoke<[number, number]>('canvas', {
+      // The pill at the center, the card shifted off it by up to half their difference.
+      width: Math.max(CANVAS_MIN_WIDTH * z, 2 * cardWidth - pillWidth + 44, pillWidth + 44),
+      // An upward card's frame (16 + ch + 34) ends where the pill's (82) does;
+      // a downward one starts with it and keeps 16 below for its shadow.
+      above: ch - 32,
+      below: ch + 32,
+      pill: pillWidth,
+      card: cardWidth + 44,
+      open,
+      region: [Math.floor(l), Math.floor(t), Math.ceil(r), Math.ceil(b)],
+    }).then(([s, rm]) => {
+      shift = s
+      room = rm
+    })
+  }
+  /** After `open`: once the card is laid out and the window shows it, it unfolds. */
+  function unfold() {
+    requestAnimationFrame(() =>
+      refit()
+        .catch(() => {})
+        .finally(() => requestAnimationFrame(() => (unfolded = open))),
+    )
+  }
+  // Anything that moves or resizes what shows; laid out first ($effect runs after).
+  $effect(() => {
+    void [open, cardUp, cardWidth, cardHeight, pillWidth, shift, room, settings.text_size]
+    refit().catch(() => {})
+  })
+
+  /** After a drop in the other half: the side an open card turns to, once
+   *  it has folded and the pill is in place. */
+  let turning: boolean | null = null
+  let landed = false
+  function turnOver() {
+    if (!landed || turning == null || folding) return
+    turning = null
+    // The window moved under a still mouse: ask where the pointer really is.
+    invoke<boolean>('pointer_on')
+      .then((on) => {
+        hovering = on
+        if (!on || open || leaving || !top || top.inactive) return
+        open = true
+        unfold()
+      })
+      .catch(() => {})
+  }
+
   onMount(() => {
     const unfollow = followSettings()
     // Listen first: a snapshot fetched before that could overwrite a newer event.
@@ -296,6 +363,8 @@
       .then(update)
       // Two frames: the pill is laid out and the window has painted once.
       // Even if the snapshot failed, so the pill never stays invisible.
+      // And laid out in its canvas, so the entrance never meets a resize.
+      .finally(() => refit().catch(() => {}))
       .finally(() =>
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
@@ -324,23 +393,32 @@
       requestAnimationFrame(() => requestAnimationFrame(() => (entered = true)))
     })
     const tick = setInterval(() => (now = Date.now()), 1000)
-    // The window is as big as the pill, so it never covers anything else.
-    const refit = () => {
-      const r = frame.getBoundingClientRect()
-      invoke<number>('fit', {
-        width: Math.ceil(r.width),
-        height: Math.ceil(r.height),
-        up: cardUp,
-        pill: pillWidth,
-      }).then((s) => (shift = s))
-    }
-    const fit = new ResizeObserver(refit)
+    // The frame's own size (an alert, the text size): the part that shows changes.
+    const fit = new ResizeObserver(() => refit().catch(() => {}))
     fit.observe(frame)
     // The drag ended (Rust sees the button released): the hide button may show
     // again, and an open card dropped by an edge lines up again.
+    // Dropped where an open card no longer fits its way: it folds at once,
+    // and opens toward the side with room once the pill is in place.
+    const unlistenLand = listen<boolean>('landing', ({ payload: up }) => {
+      landed = false
+      if (!open || folding || up === cardUp) return
+      turning = up
+      unfolded = false
+      folding = true
+      clearTimeout(hoverTimer)
+      hoverTimer = setTimeout(() => {
+        open = false
+        folding = false
+        cardUp = up
+        turnOver()
+      }, FOLD_MS)
+    })
     const unlistenDrop = listen('dropped', () => {
       dragging = false
-      refit()
+      landed = true
+      refit().catch(() => {})
+      turnOver()
     })
     return () => {
       unlisten.then((f) => f())
@@ -348,6 +426,7 @@
       unlistenHide.then((f) => f())
       unlistenShow.then((f) => f())
       unlistenDrop.then((f) => f())
+      unlistenLand.then((f) => f())
       clearInterval(tick)
       unfollow()
       fit.disconnect()
@@ -370,9 +449,8 @@
   class:up={cardUp}
   class:dragging
   style:--shift="{shift}px"
+  style:--room="{room}px"
   style:--z={ZOOM[settings.text_size]}
-  style:min-width={open ? `${cardWidth}px` : null}
-  style:min-height={open ? `${cardHeight}px` : null}
 >
   <div
     class="pill {alert ? alert.kind : top && !top.inactive ? top.status : 'idle'}"
@@ -385,7 +463,6 @@
     class:ending
     class:returning
     bind:offsetWidth={pillWidth}
-    style:translate={shift ? `${-shift}px 0` : null}
     onmouseenter={hoverIn}
     onmouseleave={hoverOut}
   >
@@ -632,28 +709,21 @@
     user-select: none;
     cursor: default;
   }
-
   .frame {
-    /* Shared by the pill, the card and the hide button, which sits outside both. */
-    position: relative;
+    /* Shared by the pill, the card and the hide button, which sits outside both.
+       Held where the pill is in the canvas: `--room` from its top, centered. */
+    position: absolute;
+    top: var(--room);
+    left: 50%;
+    translate: -50% 0;
     display: inline-block;
-    /* Room below for the hide button, 14 px clear of the pill. */
-    padding: 4px 12px 34px;
+    /* Room below for the hide button, 14 px clear of the pill; above and to
+       the sides, for the alert's glow and beat (FRAME_* in app/mod.rs). */
+    padding: 16px 22px 34px;
     /* Centers the pill over a wider card. */
     text-align: center;
   }
-  .frame.open {
-    padding-bottom: 16px;
-  }
-  /* Card upward: the window keeps its bottom (fit), so the pill keeps the
-     same distance from it and the card grows above. */
-  .frame.open.up {
-    display: inline-flex;
-    flex-direction: column;
-    justify-content: flex-end;
-    align-items: center;
-    padding: 16px 12px 34px;
-  }
+  /* Card upward: it ends where the pill does and grows above it. */
   .up .card {
     top: auto;
     bottom: 34px;
@@ -834,11 +904,12 @@
   .card {
     position: absolute;
     z-index: 0;
-    top: 4px;
+    top: 16px;
     left: 50%;
     width: var(--cw);
     height: var(--ch);
-    transform: translateX(-50%);
+    /* On the pill, or by an edge shifted off it to stay on the screen. */
+    translate: calc(-50% + var(--shift)) 0;
     color: var(--text);
     font: 500 calc(12.5px * var(--z, 1))/1.3 var(--font-ui);
     text-align: left;
@@ -1111,7 +1182,7 @@
     position: absolute;
     z-index: 0;
     left: 50%;
-    top: 50px;
+    top: 62px;
     box-sizing: border-box;
     width: 18px;
     height: 18px;

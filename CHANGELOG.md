@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The pill no longer vanishes or jumps for a frame when its card opens or closes, most visible in Ready and Done. The bar's window keeps one size, with room for the card above and below the pill, and shows only the pill or the open card: Windows no longer repaints it mid-resize. Clicks pass through the rest.
+- A pill dropped off the screen glides back in with a small bounce instead of jumping, and clicks into a snap point. Windows no longer pulls a pill dragged above the top back on its own.
+- A pill dropped with its card open in the other half of the screen: the card folds, the pill lands, and the card opens the other way if the pointer is still on the pill.
+- A pill dropped with its card open off any edge comes back with its card, whole on the screen, in one bounce, the same at the sides as at the top and bottom.
 - Details: dragging a session, or Alt+↑/↓, only offers places among sessions with the same status, so it no longer jumps back after the drop. Rows slide into their new place.
 - The pill now starts 48 px below the top of the screen, clear of browser tabs, instead of 8 px. A place saved by dragging is kept.
 - A pill dropped partly off the screen moves back inside, 8 px from the edge, and grows inward when it widens. By a screen edge, the card lines up with the pill's side instead of running off the screen.
@@ -19,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Leaving the card and coming back while it folds no longer reopens it at once. It finishes closing, and the card opens again after the usual rest on the pill. A slip under 300 ms still keeps it open.
 - Switching from an inactive session back to an active one with the wheel opens the card again, without leaving and re-entering the pill.
 - Broken or empty session files no longer stop the bar or a hook. When the bar starts it clears ended sessions, broken files and temp files left by a crash, and a session with no activity for 24 h is no longer shown.
-- A new session shows the account's 5h and 7d usage right away. Claude Code sends the limits only after a session's first reply, so a session without them now shows the latest ones another session reported, as long as their window has not reset.
+- A new session shows the account's 5h and 7d usage right away. Claude Code sends the limits only after a session's first reply, so a session without them now shows the latest ones another session reported, as long as their window has not reset. They are kept in `~/.pulse/limits`, so they outlive the sessions that reported them.
 
 ### Changed
 
@@ -29,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Ctrl+Alt+Shift+P (⇧⌥⌘P on macOS) opens the settings from any app, also with the pill hidden. It is listed in Settings › General › Shortcut.
+- The show/hide shortcut brings back a pill that is off every screen, for example after a monitor was unplugged.
 - With no active session, the button under the pill closes Pulse at once instead of waiting for the close delay. The next Claude session opens it again.
 - A short sound when Pulse opens and when the last session ends, in the chosen sound style. Settings › Alerts › **Open and close** turns it off.
 - Details: drag sessions, or use Alt+↑/↓, to order them by importance. Urgency still comes first: a session waiting on you always leads. Your order decides between sessions with the same status, and the pill's wheel follows it.

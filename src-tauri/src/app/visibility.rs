@@ -1,5 +1,6 @@
 //! Whether the pill is on screen: the user can hide it (button or
-//! Ctrl+Alt+P), and on Windows it steps aside while a fullscreen app is in front.
+//! Ctrl+Alt+P, which also brings back a pill lost off the screens), and on
+//! Windows it steps aside while a fullscreen app is in front.
 //! Hiding is not saved: a new bar starts visible.
 
 use std::sync::Mutex;
@@ -118,19 +119,36 @@ pub fn on_new_waiting(app: &AppHandle) {
     update(app, |s| s.user = after_new_waiting(s.user));
 }
 
-/// The show/hide shortcut, from settings. Only one is registered, so any
-/// press of a registered shortcut toggles.
+/// The show/hide shortcut, from settings, and the fixed one that opens the
+/// settings. Show/hide brings a pill lost off the screens back instead.
 fn shortcut(app: &AppHandle) {
-    use tauri_plugin_global_shortcut::ShortcutState;
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
     let plugin = tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(move |app, _, event| {
-            if event.state() == ShortcutState::Pressed {
+        .with_handler(move |app, pressed, event| {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            if Some(*pressed) == settings_shortcut() {
+                let app = app.clone();
+                tauri::async_runtime::spawn(super::details::open_details(app, None, Some(true)));
+                return;
+            }
+            let lost = app
+                .get_webview_window("main")
+                .is_some_and(|w| super::lost(&w));
+            if lost && super::reset_position(app.clone()).is_ok() {
+                update(app, |s| s.user = User::Shown);
+            } else {
                 update(app, |s| s.user = toggled(s.user, s.fullscreen));
             }
         })
         .build();
     if app.plugin(plugin).is_err() {
         return;
+    }
+    // Taken by another app: Pulse works without it.
+    if let Some(open) = settings_shortcut() {
+        let _ = app.global_shortcut().register(open);
     }
     // Taken by another app, or unreadable: the default; failing that, none.
     // The bar works without it.
@@ -147,6 +165,10 @@ fn shortcut(app: &AppHandle) {
     }
 }
 
+fn settings_shortcut() -> Option<tauri_plugin_global_shortcut::Shortcut> {
+    crate::settings::SETTINGS_SHORTCUT.parse().ok()
+}
+
 /// The registered shortcut, if any.
 static SHORTCUT: std::sync::Mutex<Option<tauri_plugin_global_shortcut::Shortcut>> =
     std::sync::Mutex::new(None);
@@ -161,6 +183,9 @@ pub fn set_shortcut(app: &AppHandle, text: &str) -> Result<(), String> {
     // A plain key would be taken from every app.
     if new.mods.difference(Modifiers::SHIFT).is_empty() {
         return Err("Add Ctrl, Alt or Cmd".into());
+    }
+    if Some(new) == settings_shortcut() {
+        return Err(format!("{text} opens the settings"));
     }
     let gs = app.global_shortcut();
     let mut current = SHORTCUT.lock().unwrap_or_else(|e| e.into_inner());

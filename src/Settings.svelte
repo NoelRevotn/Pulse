@@ -3,7 +3,7 @@
   // change is saved at once and the bar follows it live.
   import { invoke } from '@tauri-apps/api/core'
   import Seg from './lib/Seg.svelte'
-  import { change, settings, shortcutLabel, type Settings } from './lib/settings.svelte'
+  import { SETTINGS_SHORTCUT, change, settings, shortcutLabel, type Settings } from './lib/settings.svelte'
   import { chime } from './lib/sound'
 
   let { section }: { section: 'bar' | 'alerts' | 'general' } = $props()
@@ -315,7 +315,10 @@
   <div class="group" data-g="Shortcut">
     <div class="gh"><span class="K">Shortcut</span><span class="gd">Works from any app.</span></div>
     <div class="row">
-      <div><div class="t">Show / hide</div><div class="d">Click, then press the new keys. Esc cancels.</div></div>
+      <div>
+        <div class="t">Show / hide</div>
+        <div class="d">Brings the pill back if it is off the screen. Click, then press the new keys. Esc cancels.</div>
+      </div>
       <button
         class="key mono"
         class:capturing
@@ -325,6 +328,10 @@
       >
         {capturing ? 'Press keys…' : shortcutLabel(settings.shortcut)}
       </button>
+    </div>
+    <div class="row">
+      <div><div class="t">Open settings</div><div class="d">Opens this page, also with the pill out of sight. Fixed.</div></div>
+      <span class="key mono">{shortcutLabel(SETTINGS_SHORTCUT)}</span>
     </div>
   </div>
   <div class="group" data-g="All">
@@ -677,6 +684,12 @@
     border-radius: 6px;
     background: var(--hover);
     cursor: pointer;
+  }
+  /* The fixed one: shown, not a button. */
+  span.key {
+    box-sizing: border-box;
+    text-align: center;
+    cursor: default;
   }
   .key.capturing {
     border-color: var(--accent);
