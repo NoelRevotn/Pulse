@@ -29,6 +29,7 @@ pub fn run() {
             app::sessions,
             app::set_order,
             app::dismiss_session,
+            app::quit,
             app::fit,
             app::visibility::hide,
             app::card_up,
