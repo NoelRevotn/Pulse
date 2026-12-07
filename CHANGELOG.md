@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The hide button under the pill can be clicked. It used to vanish under the pointer, because crossing the pill to reach it opened the card. Now only the pill opens the card, and the button sits in its own spot 14 px below the pill.
+- With several sessions, a usage-limit alert no longer repeats on every update. The account's 5h and 7d limits now use the highest current value across sessions.
+- Clicking the pill without dragging no longer stops the card from opening.
+
 ### Changed
 
 - Relicensed from MIT to Apache License 2.0, with a NOTICE file.
