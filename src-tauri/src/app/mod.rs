@@ -6,6 +6,7 @@
 pub mod details;
 mod ghost;
 pub mod launch;
+mod memory;
 pub mod visibility;
 
 use crate::settings::{self, Settings, ThemeMode};
@@ -60,6 +61,8 @@ static FRAME: Mutex<Frame> = Mutex::new(Frame {
 });
 /// A drop's glide is moving the window: `canvas` leaves it alone.
 static GLIDING: AtomicBool = AtomicBool::new(false);
+/// The card is open (`canvas` is told): its WebView is not trimmed then.
+static CARD_OPEN: AtomicBool = AtomicBool::new(false);
 /// The part of the window that shows and takes the mouse (`canvas`):
 /// left, top, right, bottom, physical px from the window's top left.
 static REGION: Mutex<Option<[i32; 4]>> = Mutex::new(None);
@@ -547,6 +550,7 @@ pub fn canvas(
     open: bool,
     region: [f64; 4],
 ) -> Result<(f64, f64), String> {
+    CARD_OPEN.store(open, Ordering::Relaxed);
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let (pos, size) = (
         window.outer_position().map_err(|e| e.to_string())?,
@@ -682,6 +686,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let window = app.get_webview_window("main").ok_or("no main window")?;
     let pulse_dir = state::pulse_dir().ok_or("no home directory")?;
     place(&window, &pulse_dir)?;
+    memory::start(&window);
     remember_place(&window, pulse_dir.join(PLACE_FILE));
     keep_where_dropped(&window);
     #[cfg(not(windows))]

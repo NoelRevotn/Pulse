@@ -19,3 +19,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 notify = "8"
 tauri-plugin-global-shortcut = "2"
+
+# The WebView2 interfaces wry already uses (same versions), to ask the pill's
+# WebView to give back memory (app/memory.rs).
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
