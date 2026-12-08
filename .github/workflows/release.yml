@@ -76,13 +76,18 @@ jobs:
           cp scripts/install.ps1 scripts/install.sh out/
           cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
 
-      # Notes are this version's CHANGELOG section; a "-" in the tag marks a pre-release.
+      # A release made by hand before this runs keeps its title and notes and gets the files.
+      # Otherwise notes are this version's CHANGELOG section. Never a pre-release:
+      # GitHub's releases/latest, which the install scripts use, skips those.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+            exit 0
+          fi
           awk -v v="${TAG#v}" '/^## \[/ { on = index($0, "[" v "]") > 0; next } on && !/^\[[^]]*\]: /' CHANGELOG.md > notes.md
           test -s notes.md || { echo "CHANGELOG.md has no section for ${TAG#v}" >&2; exit 1; }
-          pre=""; case "$TAG" in *-*) pre="--prerelease" ;; esac
-          gh release create "$TAG" out/* --title "Pulse $TAG" --notes-file notes.md --verify-tag $pre
+          gh release create "$TAG" out/* --title "Pulse $TAG" --notes-file notes.md --verify-tag
